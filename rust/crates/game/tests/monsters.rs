@@ -462,3 +462,54 @@ fn monsters_only_target_their_own_zone() {
 fn set_zone(field: &mut MonsterField, id: u16, zone: u8) {
     field.monster_mut(id).expect("monster").zone = zone;
 }
+
+// ---- 기본 공격(근접 베기) ----
+
+/// 기본 공격은 명중 시각에 앞 부채꼴(1.9m, 좌우 50도) 안의 몬스터만 친다. 뒤·옆·사거리 밖은 맞지 않는다.
+#[test]
+fn slash_hits_only_monsters_in_front() {
+    let map = load();
+    let mut field = field(&map);
+    let mut now = 0;
+    // 플레이어 (0,0)이 +X(0도)를 보고 벤다
+    let front = field.spawn_at(0, 130.0, 0.0, now).id;
+    let far = field.spawn_at(0, 260.0, 0.0, now).id;
+    let side = field.spawn_at(0, 0.0, 130.0, now).id;
+    let behind = field.spawn_at(0, -130.0, 0.0, now).id;
+    field.queue_slash(7, 0.0, 0.0, 0.0, 20.0, 100);
+    let mut hits: Vec<Hit> = Vec::new();
+    // 플레이어는 멀리 있어 몬스터가 다가오지 않게 한다(판정 위치는 예약한 자리)
+    let mut events = MonsterEvents::default();
+    now += 50;
+    field.update(now, 0.05, &[player(7, 20000.0, 20000.0)], &mut events);
+    assert!(events.hits.is_empty(), "slash_waits_for_hit_time");
+    now += 50;
+    events.clear();
+    field.update(now, 0.05, &[player(7, 20000.0, 20000.0)], &mut events);
+    hits.extend(events.hits.iter().cloned());
+    assert_eq!(hits.len(), 1, "slash_hits_one: {hits:?}");
+    assert!(hits[0].monster_id == front && hits[0].attacker_id == 7 && hits[0].damage == 20.0, "slash_hits_front");
+    for id in [far, side, behind] {
+        assert_eq!(find(&field, id).hp, 50.0, "untouched_{id}");
+    }
+    events.clear();
+    field.update(now + 50, 0.05, &[player(7, 20000.0, 20000.0)], &mut events);
+    assert!(events.hits.is_empty(), "slash_resolves_once");
+}
+
+/// 기본 공격으로 캠프 몬스터를 치면 캠프 전체가 공격한 사람을 쫓는다
+#[test]
+fn slash_provokes_camp() {
+    let map = load();
+    let mut now = 1000;
+    let (mut field, ids) = camp_field(&map, now);
+    let target = find(&field, ids[0]);
+    let (tx, ty) = (target.x, target.y);
+    // 대상 1m 앞에서 대상 쪽으로 벤다
+    let (px, py) = (tx - 100.0, ty);
+    field.queue_slash(3, px, py, 0.0, 20.0, now);
+    run(&mut field, &mut now, 1.0, &[player(3, px, py)], |_, _, _| {});
+    for &id in &ids {
+        assert_eq!(find(&field, id).aggro, Some(3), "camp_member_{id}_aggro");
+    }
+}

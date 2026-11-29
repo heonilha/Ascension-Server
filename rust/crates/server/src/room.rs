@@ -794,12 +794,12 @@ impl Room {
             }
             return;
         }
-        // 근접 공격은 매치에서 다른 팀 플레이어를 친다.
-        if self.mode != RoomMode::Match || kind != Some(AttackKind::Slash) {
+        // 근접 공격(기본 공격): 앞 부채꼴의 몬스터(몬스터가 있는 모든 방)와, 매치에서는 다른 팀 플레이어를 친다.
+        if kind != Some(AttackKind::Slash) {
             return;
         }
 
-        // 매치 근접 공격. 시작은 서버 도착 시각 기준이다. 공격 준비 시간이 공격자 쪽 지연을 흡수하므로 되감지 않는다.
+        // 시작은 서버 도착 시각 기준이다. 공격 준비 시간이 공격자 쪽 지연을 흡수하므로 되감지 않는다.
         let member = &mut self.members[index];
         if member.has_slashed && now_ms.wrapping_sub(member.last_slash_ms) < SLASH_COOLDOWN_MS {
             return;
@@ -807,11 +807,19 @@ impl Room {
         member.has_slashed = true;
         member.last_slash_ms = now_ms;
         member.revealed_until_ms = now_ms + visibility::ATTACK_REVEAL_MS;
-
-        let radians = yaw * std::f32::consts::PI / 180.0;
         let origin = member.position;
+        let hit_ms = now_ms + self.rules.attack_windup_ms as u32;
+        if let Some(monsters) = &mut self.monsters {
+            monsters.queue_slash(player_id, origin.x, origin.y, yaw, SLASH_DAMAGE, hit_ms);
+        }
+        if self.mode != RoomMode::Match {
+            return;
+        }
+
+        let member = &self.members[index];
+        let radians = yaw * std::f32::consts::PI / 180.0;
         let center = Vec3 { x: origin.x + SLASH_REACH * radians.cos(), y: origin.y + SLASH_REACH * radians.sin(), z: origin.z };
-        let mut attack = ActiveAttack::new(AttackKind::Slash, now_ms + self.rules.attack_windup_ms as u32, origin, center, SLASH_RADIUS, SLASH_DAMAGE);
+        let mut attack = ActiveAttack::new(AttackKind::Slash, hit_ms, origin, center, SLASH_RADIUS, SLASH_DAMAGE);
         attack.attacker_id = player_id;
         attack.attacker_team = member.team;
         self.start_attack(attack, now_ms, true);

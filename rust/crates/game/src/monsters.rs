@@ -73,6 +73,9 @@ pub mod tuning {
     /// 검기 반지름에 더하는 몬스터 몸 크기
     pub const WAVE_HIT_PADDING: f32 = 32.0;
     pub const WAVE_WALL_RADIUS: f32 = 15.0;
+    // 기본 공격(근접 베기): 공격자 앞 부채꼴. 클라이언트 ACLHero::AttackRange·AttackHalfAngle과 같다
+    pub const SLASH_RANGE: f32 = 190.0;
+    pub const SLASH_HALF_ANGLE: f32 = 50.0;
     // 캠프(임시 수치)
     /// 다 잡힌 캠프가 다시 채워질 때까지
     pub const CAMP_RESPAWN_MS: u32 = 30_000;
@@ -223,6 +226,17 @@ impl MonsterEvents {
     }
 }
 
+/// 기본 공격: 명중 시각에 그 자리 앞 부채꼴 안의 몬스터를 모두 친다(벽 너머는 맞지 않는다).
+struct Slash {
+    owner_id: u32,
+    x: f32,
+    y: f32,
+    dir_x: f32,
+    dir_y: f32,
+    damage: f32,
+    hit_ms: u32,
+}
+
 struct Wave {
     id: u32,
     owner_id: u32,
@@ -299,6 +313,7 @@ pub struct MonsterField {
     rng: Rng,
     monsters: Vec<Monster>,
     waves: Vec<Wave>,
+    slashes: Vec<Slash>,
     next_monster_id: u16,
     next_wave_id: u32,
     start_ms: u32,
@@ -319,6 +334,7 @@ impl MonsterField {
             rng: Rng::new(seed),
             monsters: Vec::new(),
             waves: Vec::new(),
+            slashes: Vec::new(),
             next_monster_id: 1,
             next_wave_id: 1,
             start_ms: now_ms,
@@ -476,6 +492,7 @@ impl MonsterField {
             update_monster(terrain, monster, now_ms, dt, players, events);
         }
         self.separate();
+        self.update_slashes(now_ms, events);
         self.update_waves(now_ms, dt, events); // 몬스터를 지울 수 있으므로 마지막에 한다
     }
 
@@ -693,6 +710,43 @@ impl MonsterField {
             hit_monsters: Vec::new(),
         });
         id
+    }
+
+    /// 기본 공격을 예약한다. `hit_ms`(서버 시각)가 지난 첫 틱에 판정한다.
+    pub fn queue_slash(&mut self, owner_id: u32, x: f32, y: f32, yaw_degrees: f32, damage: f32, hit_ms: u32) {
+        let radians = yaw_degrees / DEGREES;
+        self.slashes.push(Slash { owner_id, x, y, dir_x: radians.cos(), dir_y: radians.sin(), damage, hit_ms });
+    }
+
+    fn update_slashes(&mut self, now_ms: u32, events: &mut MonsterEvents) {
+        if self.slashes.is_empty() {
+            return;
+        }
+        let min_dot = (t::SLASH_HALF_ANGLE / DEGREES).cos();
+        let mut index = 0;
+        while index < self.slashes.len() {
+            if (now_ms.wrapping_sub(self.slashes[index].hit_ms) as i32) < 0 {
+                index += 1;
+                continue;
+            }
+            let slash = self.slashes.swap_remove(index);
+            let terrain = Terrain(self.map.as_deref());
+            let targets: Vec<u16> = self
+                .monsters
+                .iter()
+                .filter(|m| {
+                    let (dx, dy) = (m.x - slash.x, m.y - slash.y);
+                    let length = dx.hypot(dy);
+                    length <= t::SLASH_RANGE
+                        && (length < 1.0 || (dx * slash.dir_x + dy * slash.dir_y) / length >= min_dot)
+                        && terrain.line_of_sight(slash.x, slash.y, m.x, m.y)
+                })
+                .map(|m| m.id)
+                .collect();
+            for id in targets {
+                self.damage(id, slash.owner_id, slash.damage, slash.dir_x, slash.dir_y, now_ms, events);
+            }
+        }
     }
 
     fn update_waves(&mut self, now_ms: u32, dt: f32, events: &mut MonsterEvents) {
