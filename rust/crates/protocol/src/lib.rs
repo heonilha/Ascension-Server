@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(not(target_endian = "little"))]
 compile_error!("프로토콜은 리틀 엔디언 전용이다.");
 
-pub const VERSION: u16 = 8;
+pub const VERSION: u16 = 9;
 pub const MAX_PACKET_SIZE: u16 = 4096;
 /// UTF-8, 널 문자 포함
 pub const NAME_LENGTH: usize = 32;
@@ -97,6 +97,8 @@ wire_enum! {
         CSkillCommand = 30,
         CStatCommand = 31,
         SLoadout = 32,
+        CInteract = 33,
+        SGoblinState = 34,
     }
 }
 
@@ -196,6 +198,20 @@ wire_enum! {
         Player = 2,
         /// 균열 승리·보스 처치 보상
         Rift = 3,
+        /// 황금 고블린 처치 보상(골드)
+        Goblin = 4,
+    }
+}
+
+wire_enum! {
+    /// 황금 고블린 단계. `SGoblinState`로 알린다.
+    GoblinPhase: u8 {
+        None = 0,
+        /// 발자국이 보이고 고블린이 필드에 있다
+        Active = 1,
+        Caught = 2,
+        /// 3분 동안 못 잡아 사라졌다
+        Escaped = 3,
     }
 }
 
@@ -388,7 +404,7 @@ wire_struct! {
     /// 위치는 cm 정수, 방향은 360도를 256단계로 줄여 보낸다.
     MonsterEntry [11] {
         id: u16,
-        /// 0 망령 검병, 1 폭주 망령, 2 망령 지휘관
+        /// 0 망령 검병, 1 폭주 망령, 2 망령 지휘관, 3 황금 고블린
         kind: u8,
         /// `MonsterState` 값
         state: u8,
@@ -655,7 +671,7 @@ packet! {
 
 packet! {
     /// 레벨·경험치·포인트. 방 전체에 보낸다(경험치를 얻었을 때, 입장했을 때 방 안 모두의 값, 매치 시작·초기화 때).
-    SPlayerProgress [27] {
+    SPlayerProgress [31] {
         player_id: u32,
         level: u8,
         /// 지금 레벨 안에서 모은 경험치
@@ -671,6 +687,8 @@ packet! {
         /// `ProgressReason` 값
         reason: u8,
         levels_gained: u8,
+        /// 가진 골드(황금 고블린 보상). 한 판 동안 유지
+        gold: u32,
     }
 }
 
@@ -758,6 +776,34 @@ packet! {
         skill_points_left: u8,
         awakening_points_left: u8,
         stat_points_left: u16,
+    }
+}
+
+packet! {
+    /// 상호작용. 발자국 2.5m 안에서 1(조사 시작)을 보내면 3초 동안 조사한다(움직이거나 맞으면 끊긴다).
+    CInteract [5] { action: u8 }
+}
+
+packet! {
+    /// 황금 고블린. 바뀔 때와 0.5초마다 방 안 모두에게 보낸다(받는 사람의 팀마다 흔적·조사 값이 다르다).
+    SGoblinState [48] {
+        /// `GoblinPhase` 값
+        phase: u8,
+        footprint_x: f32,
+        footprint_y: f32,
+        footprint_radius: f32,
+        spawn_server_ms: u32,
+        despawn_server_ms: u32,
+        goblin_id: u16,
+        /// 내 팀 흔적이 보이는 마지막 시각(0 = 흔적 없음)
+        trail_until_server_ms: u32,
+        /// 흔적이 있을 때만: 고블린 위치
+        goblin_x: f32,
+        goblin_y: f32,
+        /// 내가 조사 중이면 끝나는 시각(0 = 아님)
+        channel_end_server_ms: u32,
+        caught_team: u8,
+        reward_gold: u32,
     }
 }
 
@@ -933,7 +979,8 @@ mod tests {
     #[test]
     fn unknown_enum_values_are_rejected() {
         assert_eq!(PacketId::from_raw(7), None);
-        assert_eq!(PacketId::from_raw(33), None);
+        assert_eq!(PacketId::from_raw(35), None);
+        assert_eq!(GoblinPhase::from_raw(4), None);
         assert_eq!(MoveState::from_raw(7), None);
         assert_eq!(RiftPhase::from_raw(6), None);
         assert_eq!(SkillAction::from_raw(0), None);

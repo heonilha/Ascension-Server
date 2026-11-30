@@ -13,6 +13,7 @@
 use crate::clock::server_time_ms;
 use crate::log;
 use crate::session::{Buffer, SessionHandle};
+mod goblin;
 mod loadout;
 mod rift;
 mod visibility;
@@ -148,6 +149,10 @@ pub enum RoomCommand {
         player_id: u32,
         packet: CStatCommand,
     },
+    Interact {
+        player_id: u32,
+        packet: CInteract,
+    },
 }
 
 /// 방에 명령을 보내는 손잡이.
@@ -246,6 +251,8 @@ struct Member {
     rift_used: bool,
     /// 균열 입구에 서 있기 시작한 (입구, 시각)
     gate_hold: Option<(usize, u32)>,
+    /// 골드(황금 고블린 보상). 한 판 동안 유지
+    gold: u32,
 }
 
 struct ActiveAttack {
@@ -347,6 +354,7 @@ struct Room {
     /// 필드 배치(캠프·풀숲·균열). 지형 파일의 표식에서 읽는다
     layout: FieldLayout,
     rift: rift::Rift,
+    goblin: goblin::Goblin,
     /// (받는 사람, 숨은 사람): 지금 숨김 상태로 알린 쌍
     hidden_pairs: HashSet<(u32, u32)>,
     // 틱 처리 시간 통계(10초마다 로그)
@@ -387,6 +395,7 @@ fn progress_packet(member: &Member, gained_xp: u32, reason: ProgressReason, leve
     packet.gained_xp = gained_xp;
     packet.reason = reason.raw();
     packet.levels_gained = levels_gained;
+    packet.gold = member.gold;
     packet
 }
 
@@ -445,6 +454,7 @@ impl Room {
             rng: Rng::new(team_code.wrapping_mul(2246822519) ^ 0x5bd1_e995),
             layout,
             rift: rift::Rift::default(),
+            goblin: goblin::Goblin::default(),
             hidden_pairs: HashSet::new(),
             tick_cost_sum_ms: 0.0,
             tick_cost_max_ms: 0.0,
@@ -521,6 +531,7 @@ impl Room {
             RoomCommand::Respawn { player_id } => self.respawn(player_id),
             RoomCommand::Skill { player_id, packet } => self.skill_command(player_id, &packet),
             RoomCommand::Stat { player_id, packet } => self.stat_command(player_id, &packet),
+            RoomCommand::Interact { player_id, packet } => self.interact(player_id, &packet, server_time_ms()),
         }
     }
 
@@ -599,8 +610,10 @@ impl Room {
             rift_gate: None,
             rift_used: false,
             gate_hold: None,
+            gold: 0,
         };
 
+        self.goblin.dirty = true; // 황금 고블린 상태를 새로 온 사람에게도
         // 새로 온 사람에게: 입장 결과 + 판정 규칙 + 이미 있던 사람들
         let others: Vec<PlayerInfo> = self.members.iter().map(to_info).collect();
         let mut reply = make::<SEnterRoom>();
@@ -662,6 +675,7 @@ impl Room {
     fn reset_progress(&mut self) {
         for member in &mut self.members {
             member.progress = Progress::default();
+            member.gold = 0;
             member.loadout = Loadout::default();
             member.last_combat_ms = None;
         }
@@ -1095,6 +1109,7 @@ impl Room {
             self.broadcast_match_state(now_ms);
         }
         self.maybe_broadcast_rift_state(now_ms);
+        self.update_goblin(now_ms);
     }
 
     /// 1라운드 시작: 모두 살려 팀 시작 위치로 옮긴다.
@@ -1105,6 +1120,7 @@ impl Room {
         self.next_zone_damage_ms = now_ms + ZONE_DAMAGE_INTERVAL_MS;
         log!("방 {} 매치 시작: {}팀 {}명, 총 {}초", self.team_code, self.started_teams, self.members.len(), self.options.schedule.total_ms() / 1000);
         self.reset_rift(now_ms);
+        self.reset_goblin();
         self.revive_everyone_at_bases(now_ms);
         self.reset_progress(); // 시작 전에 모은 경험치는 이어지지 않는다
         if let Some(monsters) = &mut self.monsters {
@@ -1118,6 +1134,7 @@ impl Room {
         self.started_teams = 0;
         log!("방 {} 매치 초기화 → 대기", self.team_code);
         self.reset_rift(now_ms);
+        self.reset_goblin();
         self.revive_everyone_at_bases(now_ms);
         self.reset_progress();
     }
@@ -1364,6 +1381,9 @@ impl Room {
             self.mark_combat(hit.attacker_id, now_ms);
             if hit.hp_after <= 0.0 {
                 self.monster_attacks.remove(&hit.monster_id);
+                if self.goblin_killed(hit.monster_id, hit.attacker_id) {
+                    continue; // 황금 고블린: 경험치 대신 잡은 팀에 골드
+                }
                 // 처치한 사람(막타)에게 경험치
                 self.award_xp(hit.attacker_id, MONSTER_XP[(hit.kind as usize).min(2)], ProgressReason::Monster);
                 self.on_monster_killed(hit.monster_id, now_ms);
@@ -2010,5 +2030,125 @@ mod tests {
         room.update_match(round4);
         assert!(member(&room, 1).eliminated && member(&room, 2).eliminated);
         assert!(matches!(room.stage, Stage::Ended { winner: 0, round: 4, .. }));
+    }
+
+    // ---- 황금 고블린 ----
+
+    /// 몬스터를 켠 매치 방(증원 없음). 고블린 소멸 3분·흔적 60초가 되도록 균열 대결 시간만 길게 둔다
+    fn goblin_room() -> Room {
+        let mut room = match_room();
+        room.options.schedule.rift.pvp_ms = 180_000;
+        let mut field = MonsterField::new(room.options.map.clone(), 7, 0);
+        field.set_spawning(false);
+        room.monsters = Some(field);
+        room
+    }
+
+    fn interact_packet() -> CInteract {
+        let mut packet = make::<CInteract>();
+        packet.action = 1;
+        packet
+    }
+
+    fn goblin_states(receiver: &mut mpsc::Receiver<Buffer>) -> Vec<SGoblinState> {
+        received::<SGoblinState>(receiver).into_iter().map(|(p, _)| p).collect()
+    }
+
+    #[test]
+    fn goblin_appears_with_rift_and_only_the_investigating_team_sees_the_trail() {
+        let mut room = goblin_room();
+        let mut first = join(&mut room, 1, 1);
+        let mut enemy = join(&mut room, 2, 2);
+        let mut ally = join(&mut room, 3, 1);
+        let mut now = open_rift(&mut room);
+        assert_eq!(room.goblin.phase, GoblinPhase::Active.raw(), "goblin_spawns_with_rift");
+        let goblin = room.monsters.as_ref().unwrap().monster(room.goblin.goblin_id).expect("goblin monster").clone();
+        assert_eq!(goblin.kind, tuning::GOBLIN_KIND);
+        let (fx, fy) = room.goblin.footprint;
+        let gap = (goblin.x - fx).hypot(goblin.y - fy);
+        assert!((3900.0..=6100.0).contains(&gap), "goblin_40_to_60m_from_footprint: {gap}");
+        let states = goblin_states(&mut enemy);
+        assert!(states.last().is_some_and(|s| s.phase == GoblinPhase::Active.raw() && s.footprint_x == fx && s.trail_until_server_ms == 0), "footprint_visible_to_all");
+        // 발자국에서 멀면 조사할 수 없다
+        place(&mut room, 1, fx + 400.0, fy);
+        room.interact(1, &interact_packet(), now);
+        room.update_goblin(now);
+        assert!(goblin_states(&mut first).last().is_some_and(|s| s.channel_end_server_ms == 0), "too_far_to_investigate");
+        place(&mut room, 1, fx + 100.0, fy);
+        room.interact(1, &interact_packet(), now);
+        room.update_goblin(now);
+        assert!(goblin_states(&mut first).last().is_some_and(|s| s.channel_end_server_ms == now + goblin::CHANNEL_MS), "channel_started");
+        now += goblin::CHANNEL_MS;
+        room.update_goblin(now);
+        assert_eq!(room.goblin.trail_until[1], now + 60_000, "team_gets_60s_trail");
+        goblin_states(&mut ally);
+        goblin_states(&mut enemy);
+        room.goblin.dirty = true;
+        room.update_goblin(now + 10);
+        let mine = goblin_states(&mut ally).pop().expect("ally state");
+        assert!(mine.trail_until_server_ms == now + 60_000 && { mine.goblin_x } != 0.0, "ally_sees_trail_and_goblin");
+        let theirs = goblin_states(&mut enemy).pop().expect("enemy state");
+        assert!(theirs.trail_until_server_ms == 0 && { theirs.goblin_x } == 0.0, "enemy_sees_no_trail");
+    }
+
+    #[test]
+    fn goblin_investigation_breaks_when_hit() {
+        let mut room = goblin_room();
+        join(&mut room, 1, 1);
+        join(&mut room, 2, 2);
+        let now = open_rift(&mut room);
+        let (fx, fy) = room.goblin.footprint;
+        place(&mut room, 1, fx, fy);
+        room.interact(1, &interact_packet(), now);
+        let index = room.find(1).unwrap();
+        room.members[index].hp -= 10.0;
+        room.update_goblin(now + 100);
+        room.update_goblin(now + goblin::CHANNEL_MS + 100);
+        assert_eq!(room.goblin.trail_until[1], 0, "hit_breaks_investigation");
+    }
+
+    #[test]
+    fn goblin_flees_and_catching_it_gives_the_team_gold_not_xp() {
+        let mut room = goblin_room();
+        join(&mut room, 1, 1);
+        join(&mut room, 2, 2);
+        join(&mut room, 3, 1);
+        let now = open_rift(&mut room);
+        let id = room.goblin.goblin_id;
+        let start = room.monsters.as_ref().unwrap().monster(id).unwrap().clone();
+        // 5m 앞에 플레이어가 보이면 반대쪽으로 도망친다
+        let players = [MonsterPlayer { id: 1, x: start.x - 500.0, y: start.y, alive: true, zone: 0 }];
+        let mut events = MonsterEvents::default();
+        for step in 1..=10 {
+            room.monsters.as_mut().unwrap().update(now + step * 50, 0.05, &players, &mut events);
+        }
+        let fled = room.monsters.as_ref().unwrap().monster(id).unwrap().clone();
+        let before = (start.x - players[0].x).hypot(start.y - players[0].y);
+        let after = (fled.x - players[0].x).hypot(fled.y - players[0].y);
+        assert!(after > before + 150.0, "goblin_runs_away: {before} -> {after}");
+        let level_before = member(&room, 1).progress.level;
+        let xp_before = member(&room, 1).progress.xp;
+        events.clear();
+        room.monsters.as_mut().unwrap().damage(id, 1, 10_000.0, 1.0, 0.0, now + 600, &mut events);
+        room.apply_monster_events(&events, now + 600);
+        assert_eq!(room.goblin.phase, GoblinPhase::Caught.raw());
+        assert_eq!(room.goblin.caught_team, 1);
+        assert!(member(&room, 1).gold == goblin::GOBLIN_GOLD && member(&room, 3).gold == goblin::GOBLIN_GOLD, "team_gets_gold");
+        assert_eq!(member(&room, 2).gold, 0, "other_team_gets_nothing");
+        assert!(member(&room, 1).progress.level == level_before && member(&room, 1).progress.xp == xp_before, "no_xp_for_goblin");
+    }
+
+    #[test]
+    fn goblin_escapes_after_three_minutes_and_a_new_match_resets_it() {
+        let mut room = goblin_room();
+        join(&mut room, 1, 1);
+        join(&mut room, 2, 2);
+        let now = open_rift(&mut room);
+        let id = room.goblin.goblin_id;
+        room.update_goblin(now + 180_000);
+        assert_eq!(room.goblin.phase, GoblinPhase::Escaped.raw(), "escapes_after_lifetime");
+        assert!(room.monsters.as_ref().unwrap().monster(id).is_none(), "goblin_removed");
+        room.reset_match(now + 180_100);
+        assert_eq!(room.goblin.phase, GoblinPhase::None.raw(), "new_match_resets_goblin");
     }
 }

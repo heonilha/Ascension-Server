@@ -76,6 +76,17 @@ pub mod tuning {
     // 기본 공격(근접 베기): 공격자 앞 부채꼴. 클라이언트 ACLHero::AttackRange·AttackHalfAngle과 같다
     pub const SLASH_RANGE: f32 = 190.0;
     pub const SLASH_HALF_ANGLE: f32 = 50.0;
+    // 황금 고블린(임시 수치, 기획안 "황금 고블린"). 플레이어를 보면 플레이어(450cm/s)보다 살짝 빠르게 도망친다.
+    // 계속 도망치면 못 잡으므로 몇 초 달린 뒤 잠깐 헐떡인다(이때와 경직 중에 잡는다).
+    pub const GOBLIN_KIND: u8 = 3;
+    pub const GOBLIN_HP: f32 = 300.0;
+    pub const GOBLIN_SPEED: f32 = 480.0;
+    /// 이 거리 안에 플레이어가 보이면 도망친다
+    pub const GOBLIN_SIGHT: f32 = 1500.0;
+    pub const GOBLIN_RUN_MS: u32 = 4000;
+    pub const GOBLIN_REST_MS: u32 = 2000;
+    /// 맵 끝에서 이만큼 안쪽부터는 가운데로 꺾어 도망친다
+    pub const GOBLIN_EDGE_MARGIN: f32 = 3000.0;
     // 캠프(임시 수치)
     /// 다 잡힌 캠프가 다시 채워질 때까지
     pub const CAMP_RESPAWN_MS: u32 = 30_000;
@@ -479,6 +490,16 @@ impl MonsterField {
         }
     }
 
+    /// 황금 고블린을 놓는다. 플레이어가 보이기 전에는 제자리에 있다.
+    pub fn spawn_goblin(&mut self, x: f32, y: f32, now_ms: u32) -> u16 {
+        let monster = self.spawn_at(0, x, y, now_ms);
+        monster.kind = t::GOBLIN_KIND;
+        monster.hp = t::GOBLIN_HP;
+        monster.max_hp = t::GOBLIN_HP;
+        monster.phase = MonsterState::Idle;
+        monster.id
+    }
+
     /// 한 틱 진행: 증원 → 몬스터 AI·이동 → 검기. `dt`는 초.
     pub fn update(&mut self, now_ms: u32, dt: f32, players: &[MonsterPlayer], events: &mut MonsterEvents) {
         if self.spawning {
@@ -660,6 +681,10 @@ impl MonsterField {
         monster.knock_remaining = if elite { t::ELITE_KNOCKBACK } else { (damage * t::KNOCKBACK_PER_DAMAGE).clamp(t::KNOCKBACK_MIN, t::KNOCKBACK_MAX) };
 
         let telling = monster.phase == MonsterState::Tell;
+        if monster.kind == t::GOBLIN_KIND {
+            // 황금 고블린: 경직만 겹친다. 헐떡이는 시간·도망 시간은 그대로(맞아서 쉬는 시간이 줄지 않게)
+            return true;
+        }
         if !elite {
             // 검병·폭주 망령: 하던 공격이 끊기고 경직이 끝나면 다시 추적한다.
             if telling {
@@ -891,6 +916,52 @@ fn walk(terrain: Terrain, monster: &mut Monster, to_x: f32, to_y: f32, speed: f3
     terrain.push_out(&mut monster.x, &mut monster.y, t::RADIUS);
 }
 
+/// 황금 고블린: 보이는 플레이어 반대쪽으로 도망친다(맵 끝에서는 가운데로 꺾는다). 달리다 잠깐 헐떡이고, 아무도 안 보이면 멈춘다.
+/// 단계: Idle 멈춤, Chase 도망(deadline = 헐떡이기 시작), Recover 헐떡임·경직(deadline = 끝).
+fn update_goblin(terrain: Terrain, monster: &mut Monster, now_ms: u32, dt: f32, players: &[MonsterPlayer]) {
+    if monster.phase == MonsterState::Recover {
+        if (now_ms.wrapping_sub(monster.deadline_ms) as i32) < 0 {
+            return;
+        }
+        monster.phase = MonsterState::Idle;
+    }
+    let mut nearest: Option<&MonsterPlayer> = None;
+    let mut best = t::GOBLIN_SIGHT;
+    for player in players {
+        let d = distance(player.x, player.y, monster.x, monster.y);
+        if player.alive && player.zone == monster.zone && d < best && terrain.line_of_sight(monster.x, monster.y, player.x, player.y) {
+            best = d;
+            nearest = Some(player);
+        }
+    }
+    let Some(threat) = nearest else {
+        monster.phase = MonsterState::Idle;
+        return;
+    };
+    if monster.phase != MonsterState::Chase {
+        monster.phase = MonsterState::Chase;
+        monster.deadline_ms = now_ms.wrapping_add(t::GOBLIN_RUN_MS);
+    } else if (now_ms.wrapping_sub(monster.deadline_ms) as i32) >= 0 {
+        monster.phase = MonsterState::Recover;
+        monster.deadline_ms = now_ms.wrapping_add(t::GOBLIN_REST_MS);
+        return;
+    }
+    let (mut away_x, mut away_y) = (monster.x - threat.x, monster.y - threat.y);
+    let length = away_x.hypot(away_y).max(1.0);
+    away_x /= length;
+    away_y /= length;
+    // 맵 끝에 몰리면 가운데 쪽을 섞는다(구석에 갇혀 제자리걸음하지 않게)
+    let (half_w, half_d) = terrain.half();
+    let edge = ((monster.x.abs() - (half_w - t::GOBLIN_EDGE_MARGIN)).max(0.0) + (monster.y.abs() - (half_d - t::GOBLIN_EDGE_MARGIN)).max(0.0))
+        / t::GOBLIN_EDGE_MARGIN;
+    if edge > 0.0 {
+        let center = monster.x.hypot(monster.y).max(1.0);
+        away_x -= monster.x / center * edge * 2.0;
+        away_y -= monster.y / center * edge * 2.0;
+    }
+    walk(terrain, monster, away_x * 1000.0, away_y * 1000.0, t::GOBLIN_SPEED, dt);
+}
+
 fn update_monster(terrain: Terrain, monster: &mut Monster, now_ms: u32, dt: f32, players: &[MonsterPlayer], events: &mut MonsterEvents) {
     // 경직: AI를 멈추고 남은 넉백 거리를 경직 시간에 나눠 민다. 지형에 막히면 거기서 끝난다.
     if now_ms < monster.stagger_until_ms {
@@ -916,6 +987,11 @@ fn update_monster(terrain: Terrain, monster: &mut Monster, now_ms: u32, dt: f32,
             monster.y = y;
         }
         monster.knock_remaining = 0.0;
+    }
+
+    if monster.kind == t::GOBLIN_KIND {
+        update_goblin(terrain, monster, now_ms, dt, players);
+        return;
     }
 
     // 캠프 몬스터: 제자리로 돌아가는 중이거나, 쫓을 대상이 없거나 너무 멀리 왔으면 돌아간다.

@@ -15,7 +15,7 @@
 
 namespace asc::proto
 {
-    inline constexpr std::uint16_t kVersion = 8;
+    inline constexpr std::uint16_t kVersion = 9;
     inline constexpr std::uint16_t kMaxPacketSize = 4096;
     inline constexpr std::size_t kNameLength = 32;     // UTF-8, 널 문자 포함
     inline constexpr std::uint8_t kMaxPracticePlayers = 3; // 연습 방 최대 인원
@@ -64,6 +64,8 @@ namespace asc::proto
         C_SkillCommand = 30,
         C_StatCommand = 31,
         S_Loadout = 32,
+        C_Interact = 33,     // v9: 상호작용(황금 고블린 발자국)
+        S_GoblinState = 34,  // v9: 황금 고블린 상태
     };
 
     // 방 종류. 같은 teamCode라도 모드가 다르면 다른 방이다.
@@ -136,6 +138,16 @@ namespace asc::proto
         Monster = 1, // 몬스터 처치
         Player = 2,  // 플레이어 처치
         Rift = 3,    // 균열 승리·보스 처치 보상(경험치 + 스탯 포인트)
+        Goblin = 4,  // 황금 고블린 처치 보상(골드, 경험치 없음)
+    };
+
+    // 황금 고블린 단계. S_GoblinState로 알린다.
+    enum class GoblinPhase : std::uint8_t
+    {
+        None = 0,    // 아직 없음(2라운드 + 2분에 균열과 함께 나온다)
+        Active = 1,  // 발자국이 보이고 고블린이 필드에 있다
+        Caught = 2,  // 잡혔다(caughtTeam이 보상을 받았다)
+        Escaped = 3, // 3분 동안 못 잡아 사라졌다
     };
 
     // 사망 원인
@@ -402,7 +414,7 @@ namespace asc::proto
     struct MonsterEntry
     {
         std::uint16_t id;
-        std::uint8_t kind; // 0 망령 검병, 1 폭주 망령, 2 망령 지휘관
+        std::uint8_t kind; // 0 망령 검병, 1 폭주 망령, 2 망령 지휘관, 3 황금 고블린(v9)
         MonsterState state;
         std::int16_t x, y;
         std::uint8_t yaw; // 도 = yaw × 360 / 256
@@ -511,6 +523,7 @@ namespace asc::proto
         std::uint32_t gainedXp;      // 이번에 얻은 경험치(0 = 값 알림만)
         ProgressReason reason;
         std::uint8_t levelsGained;   // 이번에 오른 레벨 수
+        std::uint32_t gold;          // v9: 가진 골드(황금 고블린 보상). 한 판 동안 유지
     };
 
     // 위치만 옮긴다(HP 그대로). 균열 입장·퇴장. 방 전체에 보낸다. 본인은 S_MoveAck의 새 상태로 재조정된다.
@@ -560,6 +573,29 @@ namespace asc::proto
         PacketHeader header;
         std::uint8_t stat;   // 0 힘, 1 민첩, 2 지능, 3 체력
         std::uint8_t amount; // 1 이상
+    };
+
+    // v9: 상호작용. 발자국 2.5m 안에서 누르면 3초 동안 조사한다(움직이거나 맞으면 끊긴다).
+    struct C_Interact
+    {
+        PacketHeader header;
+        std::uint8_t action; // 1 = 발자국 조사 시작
+    };
+
+    // v9: 황금 고블린. 바뀔 때와 0.5초마다 방 안 모두에게 보낸다(받는 사람의 팀마다 흔적·조사 값이 다르다).
+    // 발자국은 모두에게 보이고, 조사를 마친 팀에게만 60초 동안 고블린 위치(흔적)를 보낸다.
+    struct S_GoblinState
+    {
+        PacketHeader header;
+        GoblinPhase phase;
+        float footprintX, footprintY, footprintRadius;
+        std::uint32_t spawnServerMs, despawnServerMs; // 나타난 시각, 사라질 시각(3분 뒤)
+        std::uint16_t goblinId;                       // 몬스터 id(S_MonsterBatch에 kind 3으로 온다)
+        std::uint32_t trailUntilServerMs;             // 내 팀 흔적이 보이는 마지막 시각(0 = 흔적 없음)
+        float goblinX, goblinY;                       // 흔적이 있을 때만: 고블린 위치
+        std::uint32_t channelEndServerMs;             // 내가 조사 중이면 끝나는 시각(0 = 아님)
+        std::uint8_t caughtTeam;                      // Caught: 잡은 팀
+        std::uint32_t rewardGold;                     // 잡은 팀 한 사람마다 받는 골드
     };
 
     struct SkillSlot
@@ -633,13 +669,15 @@ namespace asc::proto
     static_assert(sizeof(S_HitResult) == 31);
     static_assert(sizeof(S_MatchState) == 41);
     static_assert(sizeof(S_PlayerDied) == 17);
-    static_assert(sizeof(S_PlayerProgress) == 27);
+    static_assert(sizeof(S_PlayerProgress) == 31);
     static_assert(sizeof(S_Teleport) == 25);
     static_assert(sizeof(S_RiftState) == 75);
     static_assert(sizeof(C_SkillCommand) == 6);
     static_assert(sizeof(C_StatCommand) == 6);
     static_assert(sizeof(SkillSlot) == 3);
     static_assert(sizeof(S_Loadout) == 35);
+    static_assert(sizeof(C_Interact) == 5);
+    static_assert(sizeof(S_GoblinState) == 48);
 
     // 패킷 타입 → PacketId
     template <class T> struct IdOf;
@@ -673,6 +711,8 @@ namespace asc::proto
     template <> struct IdOf<C_SkillCommand> { static constexpr PacketId value = PacketId::C_SkillCommand; };
     template <> struct IdOf<C_StatCommand> { static constexpr PacketId value = PacketId::C_StatCommand; };
     template <> struct IdOf<S_Loadout> { static constexpr PacketId value = PacketId::S_Loadout; };
+    template <> struct IdOf<C_Interact> { static constexpr PacketId value = PacketId::C_Interact; };
+    template <> struct IdOf<S_GoblinState> { static constexpr PacketId value = PacketId::S_GoblinState; };
 
     // 헤더가 채워진 빈 패킷을 만든다. 예: auto p = Make<C_Login>();
     template <class T>

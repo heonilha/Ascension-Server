@@ -201,6 +201,10 @@ impl Session {
                 let Some(packet) = read_exact::<CStatCommand>(bytes) else { return false };
                 self.to_room(RoomCommand::Stat { player_id, packet }).await;
             }
+            PacketId::CInteract => {
+                let Some(packet) = read_exact::<CInteract>(bytes) else { return false };
+                self.to_room(RoomCommand::Interact { player_id, packet }).await;
+            }
             PacketId::CAttack => {
                 let Some(packet) = read_exact::<CAttack>(bytes) else { return false };
                 self.to_room(RoomCommand::Attack { player_id, packet }).await;
