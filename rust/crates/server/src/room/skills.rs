@@ -25,6 +25,9 @@ const SHOT_BODY: f32 = 35.0;
 /// 돌진이 벽에서 멈출 때의 몸 반경
 const DASH_BODY: f32 = 40.0;
 
+/// 투사체가 한 틱에 닿은 대상: (길 위 비율, 몬스터 id, 플레이어 id, x, y)
+type Contact = (f32, Option<u16>, Option<u32>, f32, f32);
+
 pub(super) struct SkillShot {
     owner_id: u32,
     owner_team: u8,
@@ -71,6 +74,8 @@ impl Room {
         member.skill_action_until_ms = now_ms;
         member.shield_hp = 0.0;
         member.shield_until_ms = 0;
+        self.clear_buffs(index);
+        let member = &mut self.members[index];
         let id = member.player_id;
         self.cancel_skills(id, now_ms);
     }
@@ -98,7 +103,7 @@ impl Room {
     /// 서버 판정이 있는 스킬인가: 피해를 주거나, 보호막·치유
     fn supported(def: &SkillDef) -> bool {
         match def.shape {
-            Shape::SelfOnly => def.param("shield", 0.0) > 0.0,
+            Shape::SelfOnly => def.param("shield", 0.0) > 0.0 || Self::is_buff(def),
             _ => def.multiplier > 0.0 || def.param("heal", 0.0) > 0.0,
         }
     }
@@ -169,6 +174,9 @@ impl Room {
         member.skill_action_until_ms = now_ms + def.action_ms.max(def.cast_ms);
         member.revealed_until_ms = now_ms + super::visibility::ATTACK_REVEAL_MS;
         let mut damage = skills::damage(def, member.loadout.stats, learned.rank, learned.awakened);
+        let bonus = self.attack_bonus(index, now_ms); // 피의 갈증(더하기)
+        damage *= 1.0 + bonus;
+        let member = &mut self.members[index];
         let charge_ms = (def.param("charge", 0.0) * 1000.0) as u32;
         if charge_ms > 0 {
             // 충전형(강궁 사격): 보낸 충전량만큼 최소 비율 → 100%, 쏘는 시각은 충전한 만큼 뒤
@@ -266,6 +274,7 @@ impl Room {
                 }
                 self.player_area(player_id, team, tag, path, x, y, yaw, damage, now_ms, now_ms);
             }
+            Shape::SelfOnly if Self::is_buff(def) => self.apply_buff(index, def, now_ms),
             Shape::SelfOnly => {
                 let shield = def.param("shield", 0.0);
                 let member = &mut self.members[index];
@@ -284,12 +293,13 @@ impl Room {
             (m.position.x, m.position.y, m.team, m.rift_gate.is_some())
         };
         for i in 0..self.members.len() {
+            let max = self.max_hp_of(i, now_ms);
             let m = &mut self.members[i];
             if m.dead || m.team != team || m.rift_gate.is_some() != zone || (m.position.x - cx).hypot(m.position.y - cy) > radius {
                 continue;
             }
             let before = m.hp;
-            m.hp = (m.hp + amount).min(MAX_HP);
+            m.hp = (m.hp + amount).min(max);
             let mut packet = make::<SHitResult>();
             packet.attack_id = 0;
             packet.target_id = m.player_id;
@@ -417,7 +427,7 @@ impl Room {
             shot.y = ey;
             shot.remaining -= length;
             // 몬스터와 사람을 가까운 순서로 섞는다(사람은 id를 u16 범위 밖 표시로 구분)
-            let mut ordered: Vec<(f32, Option<u16>, Option<u32>, f32, f32)> =
+            let mut ordered: Vec<Contact> =
                 contacts.into_iter().map(|(a, id, x, y)| (a, Some(id), None, x, y)).chain(people.into_iter().map(|(a, id, x, y)| (a, None, Some(id), x, y))).collect();
             ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
             for (along, monster, person, mx, my) in ordered {

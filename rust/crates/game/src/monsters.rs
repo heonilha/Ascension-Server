@@ -812,6 +812,21 @@ impl MonsterField {
         monster.strike = 0;
     }
 
+    /// 도발(거대화): 반경 안 캠프 몬스터가 그 플레이어를 쫓는다. 도발한 수를 돌려준다
+    pub fn taunt(&mut self, x: f32, y: f32, radius: f32, player_id: u32) -> usize {
+        let mut count = 0;
+        for monster in &mut self.monsters {
+            if monster.camp.is_some() && !monster.returning && distance(monster.x, monster.y, x, y) <= radius {
+                monster.aggro = Some(player_id);
+                if monster.phase == MonsterState::Idle {
+                    monster.phase = MonsterState::Chase;
+                }
+                count += 1;
+            }
+        }
+        count
+    }
+
     /// 둔화(스킬): `ms` 동안 이동 속도 × `factor`
     pub fn slow(&mut self, monster_id: u16, factor: f32, ms: u32, now_ms: u32) {
         if let Some(monster) = self.monsters.iter_mut().find(|m| m.id == monster_id) {

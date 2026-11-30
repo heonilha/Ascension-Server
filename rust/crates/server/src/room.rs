@@ -13,6 +13,7 @@
 use crate::clock::server_time_ms;
 use crate::log;
 use crate::session::{Buffer, SessionHandle};
+mod buffs;
 mod goblin;
 mod loadout;
 mod rift;
@@ -266,6 +267,10 @@ struct Member {
     /// 보호막(스킬): 이 시각까지 받는 피해를 먼저 흡수
     shield_hp: f32,
     shield_until_ms: u32,
+    /// 버프(스킬, room/buffs.rs): 끝나는 시각(0 = 없음)
+    arcane_until_ms: u32,
+    thirst_until_ms: u32,
+    giant_until_ms: u32,
 }
 
 struct ActiveAttack {
@@ -642,6 +647,9 @@ impl Room {
             skill_action_until_ms: 0,
             shield_hp: 0.0,
             shield_until_ms: 0,
+            arcane_until_ms: 0,
+            thirst_until_ms: 0,
+            giant_until_ms: 0,
         };
 
         self.goblin.dirty = true; // 황금 고블린 상태를 새로 온 사람에게도
@@ -857,8 +865,12 @@ impl Room {
         member.revealed_until_ms = now_ms + visibility::ATTACK_REVEAL_MS;
         let origin = member.position;
         let hit_ms = now_ms + self.rules.attack_windup_ms as u32;
+        // 버프: 피의 갈증(공격력), 마검 발현(사거리·추가 마법 피해)
+        let (reach, magic) = self.arcane(index, now_ms);
+        let damage = SLASH_DAMAGE * (1.0 + self.attack_bonus(index, now_ms)) * (1.0 + magic);
         if let Some(monsters) = &mut self.monsters {
-            monsters.queue_slash(player_id, origin.x, origin.y, yaw, SLASH_DAMAGE, hit_ms);
+            let area = asc_game::monsters::Area::Cone { range: tuning::SLASH_RANGE * reach, half_angle: tuning::SLASH_HALF_ANGLE };
+            monsters.queue_area(player_id, 0, area, origin.x, origin.y, yaw, damage, hit_ms, 0);
         }
         if self.mode != RoomMode::Match {
             return;
@@ -866,8 +878,8 @@ impl Room {
 
         let member = &self.members[index];
         let radians = yaw * std::f32::consts::PI / 180.0;
-        let center = Vec3 { x: origin.x + SLASH_REACH * radians.cos(), y: origin.y + SLASH_REACH * radians.sin(), z: origin.z };
-        let mut attack = ActiveAttack::new(AttackKind::Slash, hit_ms, origin, center, SLASH_RADIUS, SLASH_DAMAGE);
+        let center = Vec3 { x: origin.x + SLASH_REACH * reach * radians.cos(), y: origin.y + SLASH_REACH * reach * radians.sin(), z: origin.z };
+        let mut attack = ActiveAttack::new(AttackKind::Slash, hit_ms, origin, center, SLASH_RADIUS * reach, damage);
         attack.attacker_id = player_id;
         attack.attacker_team = member.team;
         self.start_attack(attack, now_ms, true);
@@ -1405,6 +1417,9 @@ impl Room {
             self.start_attack(attack, now_ms, false);
         }
         for hit in &events.hits {
+            if hit.attacker_id != 0 {
+                self.lifesteal(hit.attacker_id, hit.damage, now_ms); // 피의 갈증
+            }
             let mut packet = make::<SMonsterHit>();
             packet.monster_id = hit.monster_id;
             packet.attacker_id = hit.attacker_id;
@@ -1482,6 +1497,7 @@ impl Room {
     }
 
     fn resolve(&mut self, attack: &ActiveAttack, index: usize, allowed_rewind_ms: u32) {
+        let taken = self.taken_scale(index, attack.hit_ms); // 거대화
         let rules = self.rules;
         let team_code = self.team_code;
         let member = &mut self.members[index];
@@ -1542,7 +1558,7 @@ impl Room {
         } else {
             result.result = HitResult::Hit.raw();
             // 보호막(스킬)이 먼저 받는다(자기장 피해는 따로라 흡수하지 않는다)
-            let mut damage = attack.damage;
+            let mut damage = attack.damage * taken;
             if member.shield_hp > 0.0 && attack.hit_ms < member.shield_until_ms {
                 let absorbed = member.shield_hp.min(damage);
                 member.shield_hp -= absorbed;
@@ -1565,6 +1581,9 @@ impl Room {
         self.broadcast(buffer(&result));
         if result.result == HitResult::Hit.raw() {
             self.mark_combat(attack.attacker_id, attack.hit_ms);
+            if attack.attacker_id != 0 {
+                self.lifesteal(attack.attacker_id, result.damage, attack.hit_ms); // 피의 갈증
+            }
         }
         if died {
             let (cause, killer) = match attack.kind {
@@ -1594,6 +1613,7 @@ impl Room {
         let now_ms = server_time_ms();
         self.update_monsters(now_ms, dt); // 몬스터가 새 공격을 예고한 뒤
         self.update_skill_shots(now_ms, dt); // 스킬 투사체
+        self.update_buffs(now_ms); // 거대화 끝
         self.update_combat(now_ms); // 명중 시각이 지난 공격을 판정한다
         if self.mode == RoomMode::Match {
             self.update_match(now_ms); // 단계 진행·자기장 피해·부활
@@ -2265,12 +2285,12 @@ mod tests {
 
     #[test]
     fn skill_rejects_busy_cooldown_mana_unlearned_and_unsupported() {
-        let (mut room, now) = skill_room(&[1, 8]);
+        let (mut room, now) = skill_room(&[1, 22]);
         assert!(cast(&mut room, 1, 0.0, now).is_some());
         assert!(cast(&mut room, 1, 0.0, now + 100).is_none(), "busy_during_action");
         assert!(cast(&mut room, 1, 0.0, now + 1500).is_none(), "cooldown_4s");
         assert!(cast(&mut room, 2, 0.0, now + 1500).is_none(), "unlearned");
-        assert!(cast(&mut room, 8, 0.0, now + 1500).is_none(), "buff_skill_not_supported_yet");
+        assert!(cast(&mut room, 22, 0.0, now + 1500).is_none(), "bow_shield_not_supported_yet");
         room.members[0].mana = 5.0;
         room.members[0].mana_ms = now + 4200;
         assert!(cast(&mut room, 1, 0.0, now + 4200).is_none(), "no_mana");
@@ -2463,5 +2483,56 @@ mod tests {
         room.cancel_skills(1, now + 300);
         room.update_combat(now + 1500);
         assert_eq!(player_hp(&room, 2), 100.0, "dodge_cancels_player_hit");
+    }
+
+    // ---- 버프 스킬(마검 발현·피의 갈증·거대화) ----
+
+    #[test]
+    fn thirst_scales_with_lost_hp_and_steals_life() {
+        let (mut room, now) = pvp_room(&[11, 1]);
+        room.members[0].hp = 50.0;
+        assert!(cast(&mut room, 11, 0.0, now).is_some(), "thirst_accepted");
+        // 잃은 체력 50% → +25%
+        assert!((room.attack_bonus(0, now + 10) - 0.25).abs() < 1e-4, "thirst_bonus_25");
+        room.members[0].skill_action_until_ms = 0;
+        let front = spawn(&mut room, 2, 150.0, -3000.0);
+        if let Some(m) = room.monsters.as_mut().unwrap().monster_mut(front) { m.hp = 1000.0; m.max_hp = 1000.0; }
+        place(&mut room, 2, 3000.0, 3000.0);
+        cast(&mut room, 1, 0.0, now + 500);
+        tick_monsters(&mut room, now + 1100);
+        let dealt = 1000.0 - hp(&room, front);
+        assert!((dealt - 63.0 * 1.25).abs() < 0.1, "smash_with_thirst: {dealt}");
+        assert!((room.members[0].hp - (50.0 + dealt * 0.15)).abs() < 0.1, "lifesteal_15: {}", room.members[0].hp);
+    }
+
+    #[test]
+    fn arcane_extends_basic_attack_and_adds_magic_damage() {
+        let (mut room, now) = pvp_room(&[8]);
+        let far = spawn(&mut room, 2, 250.0, -3000.0); // 1.9m 밖, 2.85m 안
+        if let Some(m) = room.monsters.as_mut().unwrap().monster_mut(far) { m.hp = 1000.0; m.max_hp = 1000.0; }
+        place(&mut room, 2, 3000.0, 3000.0);
+        assert!(cast(&mut room, 8, 0.0, now).is_some());
+        let mut attack = make::<CAttack>();
+        attack.kind = AttackKind::Slash.raw();
+        attack.yaw = 0.0;
+        room.attack(1, &attack);
+        tick_monsters(&mut room, crate::clock::server_time_ms() + 400);
+        assert!((1000.0 - hp(&room, far) - SLASH_DAMAGE * 1.4).abs() < 0.1, "arcane_slash_reaches_and_hits_1_4x: {}", hp(&room, far));
+    }
+
+    #[test]
+    fn giant_raises_max_hp_reduces_damage_taunts_and_expires() {
+        let (mut room, now) = pvp_room(&[12]);
+        // 캠프 몬스터 하나를 8m 안에 둔다
+        let spot = asc_game::field::CampSpot { x: 300.0, y: -3000.0, radius: 200.0, kinds: vec![0] };
+        room.monsters.as_mut().unwrap().set_camps(&[spot], now);
+        room.members[0].hp = 90.0;
+        assert!(cast(&mut room, 12, 0.0, now).is_some(), "giant_accepted");
+        assert_eq!(room.members[0].hp, 120.0, "gain_30");
+        assert_eq!(room.max_hp_of(0, now + 10), 130.0, "max_130");
+        assert!(room.monsters.as_ref().unwrap().monsters().iter().any(|m| m.aggro == Some(1)), "taunted_camp");
+        assert!((room.taken_scale(0, now + 10) - 0.7).abs() < 1e-4, "taken_70");
+        room.update_buffs(now + 15_100);
+        assert_eq!(room.members[0].hp, 100.0, "back_to_100_after_15s");
     }
 }
