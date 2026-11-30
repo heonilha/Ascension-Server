@@ -1,0 +1,345 @@
+//! 스킬 판정(v10). 클라이언트가 `C_SkillCast`를 보내면 서버가 확인하고 명중 시각에 판정한다.
+//!
+//! - 확인: 살아 있음, 배운 스킬(`Loadout`), 다른 스킬 동작 중이 아님, 재사용 대기(지연 여유 150ms), 마나(서버가 회복까지 계산).
+//! - 수치: `data/Skills.tsv`(클라이언트와 같은 파일). 피해 공식은 `asc_game::skills`.
+//! - 범위(부채꼴·원·직선): 준비 시간 뒤부터 간격마다 타수만큼 몬스터 범위 판정을 예약한다(경직 포함).
+//! - 투사체(속도 > 0): 서버가 날린다. 관통 수, 한 번에 여러 발(각도), 연속 발사, 추적, 명중 폭발, 둔화·밀쳐내기·경직.
+//! - 돌진: 벽까지만 옮기고(`S_Teleport` SkillDash) 지나간 길을 직선 판정, 무적(부활 보호와 같은 방식).
+//! - 회피를 하면 아직 판정하지 않은 범위와 아직 쏘지 않은 투사체는 취소된다.
+//! - 1단계 범위: 몬스터만 맞는다. 다른 팀 플레이어 판정·보호막·치유는 다음 단계(지금은 Unsupported로 거부).
+
+use super::{buffer, Room};
+use crate::log;
+use asc_game::monsters::Area;
+use asc_game::skills::{self, Shape, SkillDef};
+use asc_movement::GROUND_Z;
+use asc_protocol::*;
+
+/// 재사용 대기·동작 중 확인의 여유(지연으로 조금 일찍 도착한 입력)
+const SLACK_MS: u32 = 150;
+/// 투사체가 몬스터에 닿는 거리 = 반경 + 몸(클라이언트 화살과 같다)
+const SHOT_BODY: f32 = 35.0;
+/// 돌진이 벽에서 멈출 때의 몸 반경
+const DASH_BODY: f32 = 40.0;
+
+pub(super) struct SkillShot {
+    owner_id: u32,
+    launch_ms: u32,
+    launched: bool,
+    x: f32,
+    y: f32,
+    dir_x: f32,
+    dir_y: f32,
+    speed: f32,
+    remaining: f32,
+    radius: f32,
+    pierces: i32,
+    damage: f32,
+    hit: Vec<u16>,
+    homing_angle: f32,
+    turn_rate: f32,
+    target: Option<u16>,
+    stagger_ms: u32,
+    knockback: f32,
+    slow: f32,
+    slow_ms: u32,
+    explode: f32,
+}
+
+impl Room {
+    fn refresh_mana(&mut self, index: usize, now_ms: u32) {
+        let member = &mut self.members[index];
+        let stats = member.loadout.stats;
+        let elapsed = now_ms.wrapping_sub(member.mana_ms) as f32 / 1000.0;
+        member.mana = (member.mana + skills::mana_regen_per_second(stats) * elapsed.max(0.0)).min(skills::max_mana(stats));
+        member.mana_ms = now_ms;
+    }
+
+    /// 새 삶·새 판: 마나 가득, 재사용 대기 없음
+    pub(super) fn reset_skills(&mut self, index: usize, now_ms: u32) {
+        let member = &mut self.members[index];
+        member.mana = skills::max_mana(member.loadout.stats);
+        member.mana_ms = now_ms;
+        member.skill_cooldowns.clear();
+        member.skill_action_until_ms = now_ms;
+        let id = member.player_id;
+        self.cancel_skills(id, now_ms);
+    }
+
+    fn reply_skill(&self, index: usize, def_number: u8, result: SkillCastResult, yaw: f32, hit_ms: u32, now_ms: u32) {
+        let member = &self.members[index];
+        let mut packet = make::<SSkillCast>();
+        packet.player_id = member.player_id;
+        packet.skill_number = def_number;
+        packet.result = result.raw();
+        packet.yaw = yaw;
+        packet.x = member.position.x;
+        packet.y = member.position.y;
+        packet.start_server_ms = now_ms;
+        packet.hit_server_ms = hit_ms;
+        packet.mana_after = member.mana;
+        packet.cooldown_end_server_ms = member.skill_cooldowns.get(&def_number).copied().unwrap_or(0);
+        if result == SkillCastResult::Ok {
+            self.broadcast(buffer(&packet));
+        } else {
+            member.session.send(buffer(&packet));
+        }
+    }
+
+    /// 서버 판정이 있는 스킬인가(1단계: 몬스터에 피해·효과를 주는 것)
+    fn supported(def: &SkillDef) -> bool {
+        match def.shape {
+            Shape::SelfOnly => false,
+            _ => def.multiplier > 0.0,
+        }
+    }
+
+    /// `C_SkillCast`
+    pub(super) fn skill_cast(&mut self, player_id: u32, packet: &CSkillCast, now_ms: u32) {
+        let Some(index) = self.find(player_id) else { return };
+        let number = packet.skill_number;
+        let yaw = if packet.yaw.is_finite() { packet.yaw } else { 0.0 };
+        let reject = |room: &Room, result: SkillCastResult| {
+            log!("방 {} 스킬 거부: {} 스킬 {} ({:?})", room.team_code, room.members[index].name, number, result);
+            room.reply_skill(index, number, result, yaw, 0, now_ms);
+        };
+        if self.members[index].dead {
+            return reject(self, SkillCastResult::Dead);
+        }
+        let Some(def) = skills::find(number) else { return reject(self, SkillCastResult::NotLearned) };
+        let Some(learned) = self.members[index].loadout.slots.iter().flatten().find(|s| s.number == number).copied() else {
+            return reject(self, SkillCastResult::NotLearned);
+        };
+        if !Self::supported(def) {
+            return reject(self, SkillCastResult::Unsupported);
+        }
+        if now_ms.wrapping_add(SLACK_MS).wrapping_sub(self.members[index].skill_action_until_ms) as i32 <= 0 {
+            return reject(self, SkillCastResult::Busy);
+        }
+        if let Some(&ready) = self.members[index].skill_cooldowns.get(&number) {
+            if now_ms.wrapping_add(SLACK_MS).wrapping_sub(ready) as i32 <= 0 {
+                return reject(self, SkillCastResult::Cooldown);
+            }
+        }
+        self.refresh_mana(index, now_ms);
+        if self.members[index].mana + 0.01 < def.mana {
+            return reject(self, SkillCastResult::NoMana);
+        }
+
+        // 받아들임
+        let member = &mut self.members[index];
+        member.mana -= def.mana;
+        member.skill_cooldowns.insert(number, now_ms + skills::cooldown_ms(def, learned.rank));
+        member.skill_action_until_ms = now_ms + def.action_ms.max(def.cast_ms);
+        member.revealed_until_ms = now_ms + super::visibility::ATTACK_REVEAL_MS;
+        let mut damage = skills::damage(def, member.loadout.stats, learned.rank, learned.awakened);
+        let charge_ms = (def.param("charge", 0.0) * 1000.0) as u32;
+        if charge_ms > 0 {
+            // 충전형(강궁 사격): 보낸 충전량만큼 최소 비율 → 100%, 쏘는 시각은 충전한 만큼 뒤
+            let charge = if packet.charge.is_finite() { packet.charge.clamp(0.0, 1.0) } else { 0.0 };
+            damage *= def.param("chargeMin", 1.0) + (1.0 - def.param("chargeMin", 1.0)) * charge;
+        }
+        let hit_ms = now_ms + def.cast_ms;
+        let (x, y) = (member.position.x, member.position.y);
+        let radians = yaw.to_radians();
+        let (dir_x, dir_y) = (radians.cos(), radians.sin());
+        let tag = self.next_skill_tag;
+        self.next_skill_tag = self.next_skill_tag.wrapping_add(1).max(1);
+        log!("방 {} 스킬: {} {} (피해 {:.1}, 마나 {:.0})", self.team_code, self.members[index].name, def.id, damage, self.members[index].mana);
+
+        let hits = def.hits.max(1);
+        match def.shape {
+            _ if def.is_projectile() => {
+                let arrows = def.param("arrows", 1.0).round().max(1.0) as i32;
+                let spread = def.param("spread", 0.0);
+                for volley in 0..hits {
+                    for arrow in 0..arrows {
+                        let turn = (arrow as f32 - (arrows - 1) as f32 * 0.5) * spread;
+                        let r = (yaw + turn).to_radians();
+                        self.skill_shots.push(SkillShot {
+                            owner_id: player_id,
+                            launch_ms: hit_ms + charge_ms + volley * def.interval_ms,
+                            launched: false,
+                            x,
+                            y,
+                            dir_x: r.cos(),
+                            dir_y: r.sin(),
+                            speed: def.speed,
+                            remaining: def.range,
+                            radius: def.radius,
+                            pierces: def.param("pierce", 1.0).round().max(1.0) as i32,
+                            damage,
+                            hit: Vec::new(),
+                            homing_angle: def.param("homingAngle", 0.0),
+                            turn_rate: def.param("turnRate", 270.0),
+                            target: None,
+                            stagger_ms: def.stagger_ms,
+                            knockback: def.param("knockback", 0.0),
+                            slow: def.param("slow", 1.0),
+                            slow_ms: (def.param("slowTime", 0.0) * 1000.0) as u32,
+                            explode: def.param("explode", 0.0),
+                        });
+                    }
+                }
+            }
+            Shape::Cone | Shape::Circle | Shape::Line => {
+                let area = match def.shape {
+                    Shape::Cone => Area::Cone { range: def.range, half_angle: def.half_angle },
+                    Shape::Circle => Area::Circle { radius: def.radius },
+                    _ => Area::Line { length: def.range, half_width: def.radius },
+                };
+                if let Some(monsters) = &mut self.monsters {
+                    for k in 0..hits {
+                        monsters.queue_area(player_id, tag, area, x, y, yaw, damage, hit_ms + k * def.interval_ms, def.stagger_ms);
+                    }
+                }
+            }
+            Shape::Dash => {
+                // 벽(고정 지형)까지만, 적은 뚫고 지나간다
+                let mut travel = 0.0f32;
+                while travel + 10.0 <= def.range {
+                    let next = Vec3 { x: x + dir_x * (travel + 10.0), y: y + dir_y * (travel + 10.0), z: GROUND_Z };
+                    if self.options.map.as_ref().is_some_and(|map| map.blocked(next, DASH_BODY)) {
+                        break;
+                    }
+                    travel += 10.0;
+                }
+                let end = Vec3 { x: x + dir_x * travel, y: y + dir_y * travel, z: GROUND_Z };
+                let immune_ms = (def.param("immune", 0.0) * 1000.0) as u32;
+                let member = &mut self.members[index];
+                if (now_ms + immune_ms).wrapping_sub(member.protected_until_ms) as i32 > 0 {
+                    member.protected_until_ms = now_ms + immune_ms;
+                }
+                self.teleport(index, end, yaw, TeleportReason::SkillDash, now_ms);
+                if let Some(monsters) = &mut self.monsters {
+                    monsters.queue_area(player_id, tag, Area::Line { length: travel, half_width: def.radius }, x, y, yaw, damage, now_ms, def.stagger_ms);
+                }
+            }
+            Shape::SelfOnly | Shape::Projectile => {}
+        }
+        self.reply_skill(index, number, SkillCastResult::Ok, yaw, hit_ms, now_ms);
+    }
+
+    /// 회피·사망: 아직 판정하지 않은 범위와 아직 쏘지 않은 투사체를 지운다
+    pub(super) fn cancel_skills(&mut self, player_id: u32, _now_ms: u32) {
+        if let Some(monsters) = &mut self.monsters {
+            monsters.cancel_pending(player_id);
+        }
+        self.skill_shots.retain(|s| s.owner_id != player_id || s.launched);
+    }
+
+    /// 틱마다: 투사체 진행 → 몬스터 명중·효과
+    pub(super) fn update_skill_shots(&mut self, now_ms: u32, dt: f32) {
+        if self.skill_shots.is_empty() {
+            return;
+        }
+        let Some(monsters) = &mut self.monsters else {
+            self.skill_shots.clear();
+            return;
+        };
+        let mut events = std::mem::take(&mut self.monster_events);
+        events.clear();
+        let map = self.options.map.clone();
+        let mut shots = std::mem::take(&mut self.skill_shots);
+        shots.retain_mut(|shot| {
+            if (now_ms.wrapping_sub(shot.launch_ms) as i32) < 0 {
+                return true;
+            }
+            if !shot.launched {
+                shot.launched = true;
+                if shot.homing_angle > 0.0 {
+                    // 추적: 쏘는 순간 앞쪽 반각 안의 가장 가까운 몬스터
+                    let cone = Area::Cone { range: shot.remaining, half_angle: shot.homing_angle };
+                    shot.target = monsters
+                        .monsters_in(cone, shot.x, shot.y, shot.dir_x, shot.dir_y)
+                        .into_iter()
+                        .filter_map(|id| monsters.monster(id).map(|m| (id, (m.x - shot.x).hypot(m.y - shot.y))))
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                        .map(|(id, _)| id);
+                }
+            }
+            if let Some(target) = shot.target.and_then(|id| monsters.monster(id)) {
+                let (tx, ty) = (target.x - shot.x, target.y - shot.y);
+                let want = ty.atan2(tx);
+                let have = shot.dir_y.atan2(shot.dir_x);
+                let mut delta = want - have;
+                while delta > std::f32::consts::PI {
+                    delta -= std::f32::consts::TAU;
+                }
+                while delta < -std::f32::consts::PI {
+                    delta += std::f32::consts::TAU;
+                }
+                let step = (shot.turn_rate.to_radians() * dt).min(delta.abs()) * delta.signum();
+                let angle = have + step;
+                shot.dir_x = angle.cos();
+                shot.dir_y = angle.sin();
+            }
+            let length = (shot.speed * dt).min(shot.remaining);
+            let (sx, sy) = (shot.x, shot.y);
+            let (mut ex, mut ey) = (sx + shot.dir_x * length, sy + shot.dir_y * length);
+            let wall = map.as_ref().is_some_and(|m| m.line_blocked(Vec3 { x: sx, y: sy, z: GROUND_Z + 40.0 }, Vec3 { x: ex, y: ey, z: GROUND_Z + 40.0 }));
+            if wall {
+                // 벽에 닿기 직전까지(10cm 단위)
+                let mut d = 0.0;
+                while d + 10.0 <= length
+                    && !map.as_ref().is_some_and(|m| {
+                        m.line_blocked(Vec3 { x: sx, y: sy, z: GROUND_Z + 40.0 }, Vec3 { x: sx + shot.dir_x * (d + 10.0), y: sy + shot.dir_y * (d + 10.0), z: GROUND_Z + 40.0 })
+                    })
+                {
+                    d += 10.0;
+                }
+                ex = sx + shot.dir_x * d;
+                ey = sy + shot.dir_y * d;
+            }
+            // 이번 구간에 닿은 몬스터를 가까운 순서로
+            let reach = shot.radius + SHOT_BODY;
+            let (seg_x, seg_y) = (ex - sx, ey - sy);
+            let seg_len2 = (seg_x * seg_x + seg_y * seg_y).max(1e-6);
+            let mut contacts: Vec<(f32, u16, f32, f32)> = monsters
+                .monsters()
+                .iter()
+                .filter(|m| !m.returning && !shot.hit.contains(&m.id))
+                .filter_map(|m| {
+                    let along = (((m.x - sx) * seg_x + (m.y - sy) * seg_y) / seg_len2).clamp(0.0, 1.0);
+                    let (cx, cy) = (sx + seg_x * along, sy + seg_y * along);
+                    ((m.x - cx).hypot(m.y - cy) <= reach).then_some((along, m.id, m.x, m.y))
+                })
+                .collect();
+            contacts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            shot.x = ex;
+            shot.y = ey;
+            shot.remaining -= length;
+            for (along, id, mx, my) in contacts {
+                shot.hit.push(id);
+                monsters.damage(id, shot.owner_id, shot.damage, shot.dir_x, shot.dir_y, now_ms, &mut events);
+                if shot.knockback > 0.0 {
+                    monsters.push(id, shot.dir_x, shot.dir_y, shot.knockback);
+                }
+                if shot.stagger_ms > 0 {
+                    monsters.stagger(id, shot.stagger_ms, now_ms, &mut events);
+                }
+                if shot.slow < 1.0 && shot.slow_ms > 0 {
+                    monsters.slow(id, shot.slow, shot.slow_ms, now_ms);
+                }
+                if shot.explode > 0.0 {
+                    for other in monsters.monsters_in(Area::Circle { radius: shot.explode }, mx, my, 1.0, 0.0) {
+                        if other != id {
+                            let (px, py) = monsters.monster(other).map_or((1.0, 0.0), |m| (m.x - mx, m.y - my));
+                            monsters.damage(other, shot.owner_id, shot.damage, px, py, now_ms, &mut events);
+                        }
+                    }
+                }
+                shot.pierces -= 1;
+                if shot.pierces <= 0 {
+                    shot.x = sx + seg_x * along;
+                    shot.y = sy + seg_y * along;
+                    return false;
+                }
+            }
+            !(wall || shot.remaining <= 0.0)
+        });
+        self.skill_shots = shots;
+        self.apply_monster_events(&events, now_ms);
+        self.monster_events = events;
+    }
+}

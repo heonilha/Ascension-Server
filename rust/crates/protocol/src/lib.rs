@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(not(target_endian = "little"))]
 compile_error!("프로토콜은 리틀 엔디언 전용이다.");
 
-pub const VERSION: u16 = 9;
+pub const VERSION: u16 = 10;
 pub const MAX_PACKET_SIZE: u16 = 4096;
 /// UTF-8, 널 문자 포함
 pub const NAME_LENGTH: usize = 32;
@@ -99,6 +99,8 @@ wire_enum! {
         SLoadout = 32,
         CInteract = 33,
         SGoblinState = 34,
+        CSkillCast = 35,
+        SSkillCast = 36,
     }
 }
 
@@ -237,6 +239,21 @@ wire_enum! {
     TeleportReason: u8 {
         RiftEnter = 1,
         RiftExit = 2,
+        /// 돌진 스킬(그림자 이동·벽력일섬)
+        SkillDash = 3,
+    }
+}
+
+wire_enum! {
+    /// 스킬 사용 결과(`SSkillCast`)
+    SkillCastResult: u8 {
+        Ok = 0,
+        NotLearned = 1,
+        Cooldown = 2,
+        NoMana = 3,
+        Busy = 4,
+        Dead = 5,
+        Unsupported = 6,
     }
 }
 
@@ -780,6 +797,35 @@ packet! {
 }
 
 packet! {
+    /// 스킬 사용. 서버가 배운 스킬·재사용 대기·마나를 확인하고 명중 시각에 판정한다.
+    CSkillCast [17] {
+        /// 1~24 (Data/Skills.tsv)
+        skill_number: u8,
+        yaw: f32,
+        press_server_ms: u32,
+        /// 충전형(강궁 사격) 0~1
+        charge: f32,
+    }
+}
+
+packet! {
+    /// 스킬 사용 결과. Ok면 방 전체, 아니면 쓴 사람에게만.
+    SSkillCast [38] {
+        player_id: u32,
+        skill_number: u8,
+        /// `SkillCastResult` 값
+        result: u8,
+        yaw: f32,
+        x: f32,
+        y: f32,
+        start_server_ms: u32,
+        hit_server_ms: u32,
+        mana_after: f32,
+        cooldown_end_server_ms: u32,
+    }
+}
+
+packet! {
     /// 상호작용. 발자국 2.5m 안에서 1(조사 시작)을 보내면 3초 동안 조사한다(움직이거나 맞으면 끊긴다).
     CInteract [5] { action: u8 }
 }
@@ -979,7 +1025,8 @@ mod tests {
     #[test]
     fn unknown_enum_values_are_rejected() {
         assert_eq!(PacketId::from_raw(7), None);
-        assert_eq!(PacketId::from_raw(35), None);
+        assert_eq!(PacketId::from_raw(37), None);
+        assert_eq!(SkillCastResult::from_raw(7), None);
         assert_eq!(GoblinPhase::from_raw(4), None);
         assert_eq!(MoveState::from_raw(7), None);
         assert_eq!(RiftPhase::from_raw(6), None);

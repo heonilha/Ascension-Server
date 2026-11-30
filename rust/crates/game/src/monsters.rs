@@ -144,6 +144,9 @@ pub struct Monster {
     pub aggro: Option<u32>,
     /// 제자리로 돌아가는 중(맞지 않는다)
     pub returning: bool,
+    /// 둔화(스킬): 이 시각까지 이동 속도에 slow_factor를 곱한다
+    pub slow_until_ms: u32,
+    pub slow_factor: f32,
 }
 
 impl Monster {
@@ -237,15 +240,30 @@ impl MonsterEvents {
     }
 }
 
-/// 기본 공격: 명중 시각에 그 자리 앞 부채꼴 안의 몬스터를 모두 친다(벽 너머는 맞지 않는다).
+/// 범위 판정 모양(기본 공격·스킬). 거리는 몬스터 중심 기준(클라이언트 스킬 판정과 같다)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Area {
+    /// 앞 부채꼴: 거리, 반각(도)
+    Cone { range: f32, half_angle: f32 },
+    /// 원: 반경
+    Circle { radius: f32 },
+    /// 앞 직선: 길이, 반폭(몬스터 몸 35cm를 더해 본다)
+    Line { length: f32, half_width: f32 },
+}
+
+/// 예약한 범위 판정: 명중 시각에 그 자리·방향의 모양 안 몬스터를 모두 친다(벽 너머는 맞지 않는다).
 struct Slash {
     owner_id: u32,
+    /// 스킬 시전 번호(0 = 기본 공격). 회피로 취소할 때 쓴다
+    tag: u32,
+    area: Area,
     x: f32,
     y: f32,
     dir_x: f32,
     dir_y: f32,
     damage: f32,
     hit_ms: u32,
+    stagger_ms: u32,
 }
 
 struct Wave {
@@ -425,6 +443,8 @@ impl MonsterField {
             camp: None,
             aggro: None,
             returning: false,
+            slow_until_ms: 0,
+            slow_factor: 1.0,
         });
         self.monsters.last_mut().unwrap()
     }
@@ -739,15 +759,83 @@ impl MonsterField {
 
     /// 기본 공격을 예약한다. `hit_ms`(서버 시각)가 지난 첫 틱에 판정한다.
     pub fn queue_slash(&mut self, owner_id: u32, x: f32, y: f32, yaw_degrees: f32, damage: f32, hit_ms: u32) {
+        let area = Area::Cone { range: t::SLASH_RANGE, half_angle: t::SLASH_HALF_ANGLE };
+        self.queue_area(owner_id, 0, area, x, y, yaw_degrees, damage, hit_ms, 0);
+    }
+
+    /// 범위 판정을 예약한다(스킬). `tag`가 0이 아니면 `cancel_pending`으로 취소할 수 있다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn queue_area(&mut self, owner_id: u32, tag: u32, area: Area, x: f32, y: f32, yaw_degrees: f32, damage: f32, hit_ms: u32, stagger_ms: u32) {
         let radians = yaw_degrees / DEGREES;
-        self.slashes.push(Slash { owner_id, x, y, dir_x: radians.cos(), dir_y: radians.sin(), damage, hit_ms });
+        self.slashes.push(Slash { owner_id, tag, area, x, y, dir_x: radians.cos(), dir_y: radians.sin(), damage, hit_ms, stagger_ms });
+    }
+
+    /// 그 사람의 아직 판정하지 않은 스킬 범위를 지운다(회피로 시전이 끊김)
+    pub fn cancel_pending(&mut self, owner_id: u32) -> usize {
+        let before = self.slashes.len();
+        self.slashes.retain(|s| s.owner_id != owner_id || s.tag == 0);
+        before - self.slashes.len()
+    }
+
+    /// 범위 안 몬스터 id(살아 있고 벽에 가리지 않음)
+    pub fn monsters_in(&self, area: Area, x: f32, y: f32, dir_x: f32, dir_y: f32) -> Vec<u16> {
+        let terrain = Terrain(self.map.as_deref());
+        self.monsters
+            .iter()
+            .filter(|m| !m.returning && area_contains(area, x, y, dir_x, dir_y, m.x, m.y) && terrain.line_of_sight(x, y, m.x, m.y))
+            .map(|m| m.id)
+            .collect()
+    }
+
+    /// 경직(스킬): 그 시간 동안 멈춘다. 예고 중이던 공격은 끊긴다(지휘관은 공격 시각만 늦춘다)
+    pub fn stagger(&mut self, monster_id: u16, ms: u32, now_ms: u32, events: &mut MonsterEvents) {
+        let Some(monster) = self.monsters.iter_mut().find(|m| m.id == monster_id) else { return };
+        if ms == 0 || monster.hp <= 0.0 {
+            return;
+        }
+        let until = now_ms.wrapping_add(ms);
+        if (until.wrapping_sub(monster.stagger_until_ms) as i32) > 0 {
+            monster.stagger_until_ms = until;
+        }
+        if monster.kind == t::GOBLIN_KIND {
+            return;
+        }
+        if monster.kind == 2 {
+            monster.deadline_ms = monster.deadline_ms.wrapping_add(ms);
+            return;
+        }
+        if monster.phase == MonsterState::Tell {
+            events.tells.push(Tell::canceled(monster));
+        }
+        monster.phase = MonsterState::Recover;
+        monster.deadline_ms = monster.stagger_until_ms;
+        monster.strike = 0;
+    }
+
+    /// 둔화(스킬): `ms` 동안 이동 속도 × `factor`
+    pub fn slow(&mut self, monster_id: u16, factor: f32, ms: u32, now_ms: u32) {
+        if let Some(monster) = self.monsters.iter_mut().find(|m| m.id == monster_id) {
+            monster.slow_factor = factor.clamp(0.05, 1.0);
+            monster.slow_until_ms = now_ms.wrapping_add(ms);
+        }
+    }
+
+    /// 밀쳐내기(스킬): 다음 경직 동안 `distance`만큼 민다(지형에 막히면 거기까지)
+    pub fn push(&mut self, monster_id: u16, dir_x: f32, dir_y: f32, distance: f32) {
+        if let Some(monster) = self.monsters.iter_mut().find(|m| m.id == monster_id) {
+            let length = dir_x.hypot(dir_y);
+            if length > 1e-3 {
+                monster.knock_x = dir_x / length;
+                monster.knock_y = dir_y / length;
+                monster.knock_remaining = distance;
+            }
+        }
     }
 
     fn update_slashes(&mut self, now_ms: u32, events: &mut MonsterEvents) {
         if self.slashes.is_empty() {
             return;
         }
-        let min_dot = (t::SLASH_HALF_ANGLE / DEGREES).cos();
         let mut index = 0;
         while index < self.slashes.len() {
             if (now_ms.wrapping_sub(self.slashes[index].hit_ms) as i32) < 0 {
@@ -760,16 +848,14 @@ impl MonsterField {
                 .monsters
                 .iter()
                 .filter(|m| {
-                    let (dx, dy) = (m.x - slash.x, m.y - slash.y);
-                    let length = dx.hypot(dy);
-                    length <= t::SLASH_RANGE
-                        && (length < 1.0 || (dx * slash.dir_x + dy * slash.dir_y) / length >= min_dot)
-                        && terrain.line_of_sight(slash.x, slash.y, m.x, m.y)
+                    area_contains(slash.area, slash.x, slash.y, slash.dir_x, slash.dir_y, m.x, m.y) && terrain.line_of_sight(slash.x, slash.y, m.x, m.y)
                 })
                 .map(|m| m.id)
                 .collect();
             for id in targets {
-                self.damage(id, slash.owner_id, slash.damage, slash.dir_x, slash.dir_y, now_ms, events);
+                if self.damage(id, slash.owner_id, slash.damage, slash.dir_x, slash.dir_y, now_ms, events) && slash.stagger_ms > 0 {
+                    self.stagger(id, slash.stagger_ms, now_ms, events);
+                }
             }
         }
     }
@@ -886,7 +972,23 @@ fn begin_tell(monster: &mut Monster, target: &MonsterPlayer, start_ms: u32, even
 }
 
 fn chase(terrain: Terrain, monster: &mut Monster, to_x: f32, to_y: f32, dt: f32) {
-    walk(terrain, monster, to_x, to_y, t::CHASE_SPEED, dt);
+    // 둔화 중이면 slow_factor(평소 1.0)를 곱한다. 끝나는 시각은 update_monster가 본다
+    walk(terrain, monster, to_x, to_y, t::CHASE_SPEED * monster.slow_factor, dt);
+}
+
+/// 범위 모양 안에 있는가(몬스터 중심 기준)
+pub fn area_contains(area: Area, x: f32, y: f32, dir_x: f32, dir_y: f32, px: f32, py: f32) -> bool {
+    let (dx, dy) = (px - x, py - y);
+    let length = dx.hypot(dy);
+    match area {
+        Area::Cone { range, half_angle } => length <= range && (length < 1.0 || (dx * dir_x + dy * dir_y) / length >= (half_angle / DEGREES).cos()),
+        Area::Circle { radius } => length <= radius,
+        Area::Line { length: reach, half_width } => {
+            let along = dx * dir_x + dy * dir_y;
+            let side = (dx * dir_y - dy * dir_x).abs();
+            (0.0..=reach).contains(&along) && side <= half_width + 35.0
+        }
+    }
 }
 
 fn walk(terrain: Terrain, monster: &mut Monster, to_x: f32, to_y: f32, speed: f32, dt: f32) {
@@ -963,6 +1065,10 @@ fn update_goblin(terrain: Terrain, monster: &mut Monster, now_ms: u32, dt: f32, 
 }
 
 fn update_monster(terrain: Terrain, monster: &mut Monster, now_ms: u32, dt: f32, players: &[MonsterPlayer], events: &mut MonsterEvents) {
+    if monster.slow_until_ms != 0 && (now_ms.wrapping_sub(monster.slow_until_ms) as i32) >= 0 {
+        monster.slow_until_ms = 0;
+        monster.slow_factor = 1.0;
+    }
     // 경직: AI를 멈추고 남은 넉백 거리를 경직 시간에 나눠 민다. 지형에 막히면 거기서 끝난다.
     if now_ms < monster.stagger_until_ms {
         if monster.knock_remaining > 0.0 {

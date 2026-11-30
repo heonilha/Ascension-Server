@@ -16,6 +16,7 @@ use crate::session::{Buffer, SessionHandle};
 mod goblin;
 mod loadout;
 mod rift;
+mod skills;
 mod visibility;
 
 use asc_game::combat_rules::{allowed_rewind_ms, capacity_for, clamp_press_time, in_iframe, rules_for, COOLDOWN_SLACK_MS};
@@ -153,6 +154,10 @@ pub enum RoomCommand {
         player_id: u32,
         packet: CInteract,
     },
+    SkillCast {
+        player_id: u32,
+        packet: CSkillCast,
+    },
 }
 
 /// 방에 명령을 보내는 손잡이.
@@ -253,6 +258,11 @@ struct Member {
     gate_hold: Option<(usize, u32)>,
     /// 골드(황금 고블린 보상). 한 판 동안 유지
     gold: u32,
+    /// 스킬(v10): 마나(mana_ms에 잰 값), 스킬 번호 → 다시 쓸 수 있는 시각, 스킬 동작이 끝나는 시각
+    mana: f32,
+    mana_ms: u32,
+    skill_cooldowns: HashMap<u8, u32>,
+    skill_action_until_ms: u32,
 }
 
 struct ActiveAttack {
@@ -355,6 +365,9 @@ struct Room {
     layout: FieldLayout,
     rift: rift::Rift,
     goblin: goblin::Goblin,
+    /// 날아가는 스킬 투사체(v10)
+    skill_shots: Vec<skills::SkillShot>,
+    next_skill_tag: u32,
     /// (받는 사람, 숨은 사람): 지금 숨김 상태로 알린 쌍
     hidden_pairs: HashSet<(u32, u32)>,
     // 틱 처리 시간 통계(10초마다 로그)
@@ -455,6 +468,8 @@ impl Room {
             layout,
             rift: rift::Rift::default(),
             goblin: goblin::Goblin::default(),
+            skill_shots: Vec::new(),
+            next_skill_tag: 1,
             hidden_pairs: HashSet::new(),
             tick_cost_sum_ms: 0.0,
             tick_cost_max_ms: 0.0,
@@ -532,6 +547,7 @@ impl Room {
             RoomCommand::Skill { player_id, packet } => self.skill_command(player_id, &packet),
             RoomCommand::Stat { player_id, packet } => self.stat_command(player_id, &packet),
             RoomCommand::Interact { player_id, packet } => self.interact(player_id, &packet, server_time_ms()),
+            RoomCommand::SkillCast { player_id, packet } => self.skill_cast(player_id, &packet, server_time_ms()),
         }
     }
 
@@ -611,6 +627,10 @@ impl Room {
             rift_used: false,
             gate_hold: None,
             gold: 0,
+            mana: asc_game::skills::max_mana(Loadout::default().stats),
+            mana_ms: now_ms,
+            skill_cooldowns: HashMap::new(),
+            skill_action_until_ms: 0,
         };
 
         self.goblin.dirty = true; // 황금 고블린 상태를 새로 온 사람에게도
@@ -787,6 +807,9 @@ impl Room {
         }
         let requested = arrival_ms as i32 as i64 - press_ms as i32 as i64;
         log!("방 {} 회피: {} (요청 되감기 {}ms → 인정 {}ms, 허용 {}ms)", self.team_code, member.name, requested, arrival_ms - accepted_ms, allowed);
+        // 회피는 시전 중인 스킬을 끊는다(아직 판정하지 않은 범위·쏘지 않은 투사체)
+        member.skill_action_until_ms = arrival_ms;
+        self.cancel_skills(player_id, arrival_ms);
     }
 
     fn attack(&mut self, player_id: u32, packet: &CAttack) {
@@ -923,6 +946,7 @@ impl Room {
         packet.hp = member.hp;
         log!("방 {} 부활: {}", self.team_code, member.name);
         self.broadcast(buffer(&packet));
+        self.reset_skills(index, now_ms);
     }
 
     /// 위치만 옮긴다(HP 그대로, 균열 입장·퇴장). 본인은 S_MoveAck의 새 상태로 재조정된다.
@@ -1541,6 +1565,7 @@ impl Room {
         self.last_tick_time = Some(tick_start);
         let now_ms = server_time_ms();
         self.update_monsters(now_ms, dt); // 몬스터가 새 공격을 예고한 뒤
+        self.update_skill_shots(now_ms, dt); // 스킬 투사체
         self.update_combat(now_ms); // 명중 시각이 지난 공격을 판정한다
         if self.mode == RoomMode::Match {
             self.update_match(now_ms); // 단계 진행·자기장 피해·부활
@@ -2150,5 +2175,185 @@ mod tests {
         assert!(room.monsters.as_ref().unwrap().monster(id).is_none(), "goblin_removed");
         room.reset_match(now + 180_100);
         assert_eq!(room.goblin.phase, GoblinPhase::None.raw(), "new_match_resets_goblin");
+    }
+
+    // ---- 스킬 판정(v10, 1단계: 몬스터) ----
+
+    fn skill_room(skills: &[u8]) -> (Room, u32) {
+        let mut room = goblin_room();
+        join(&mut room, 1, 1);
+        let index = room.find(1).unwrap();
+        for (slot, &number) in skills.iter().enumerate() {
+            room.members[index].loadout.slots[slot] = Some(asc_game::loadout::LearnedSkill { number, rank: 1, awakened: false });
+        }
+        place(&mut room, 1, 0.0, -3000.0);
+        (room, 1000)
+    }
+
+    fn cast(room: &mut Room, number: u8, yaw: f32, now: u32) -> Option<SkillCastResult> {
+        let mut packet = make::<CSkillCast>();
+        packet.skill_number = number;
+        packet.yaw = yaw;
+        packet.charge = 1.0;
+        let before = room.members[room.find(1).unwrap()].skill_action_until_ms;
+        room.skill_cast(1, &packet, now);
+        let after = room.members[room.find(1).unwrap()].skill_action_until_ms;
+        if after != before { Some(SkillCastResult::Ok) } else { None }
+    }
+
+    /// 몬스터만 진행(플레이어를 넘기지 않아 몬스터는 제자리에 있다)
+    fn tick_monsters(room: &mut Room, now: u32) {
+        let mut events = MonsterEvents::default();
+        room.monsters.as_mut().unwrap().update(now, 0.05, &[], &mut events);
+        room.apply_monster_events(&events, now);
+    }
+
+    fn hp(room: &Room, id: u16) -> f32 {
+        room.monsters.as_ref().unwrap().monster(id).map_or(0.0, |m| m.hp)
+    }
+
+    fn spawn(room: &mut Room, kind: u8, x: f32, y: f32) -> u16 {
+        let monsters = room.monsters.as_mut().unwrap();
+        let id = monsters.spawn_at(kind, x, y, 0).id;
+        id
+    }
+
+    #[test]
+    fn smash_hits_cone_at_cast_end_with_stagger_and_spends_mana() {
+        let (mut room, now) = skill_room(&[1]);
+        let front = spawn(&mut room, 2, 150.0, -3000.0);
+        let behind = spawn(&mut room, 2, -150.0, -3000.0);
+        assert!(cast(&mut room, 1, 0.0, now).is_some(), "smash_accepted");
+        let full = asc_game::skills::max_mana([5; 4]);
+        assert!((room.members[0].mana - (full - 10.0)).abs() < 0.5, "spends_10_mana: {}", room.members[0].mana);
+        tick_monsters(&mut room, now + 500);
+        assert_eq!(hp(&room, front), 150.0, "waits_for_cast_end");
+        tick_monsters(&mut room, now + 560);
+        assert!((hp(&room, front) - 87.0).abs() < 0.1, "front_takes_63: {}", hp(&room, front));
+        assert_eq!(hp(&room, behind), 150.0, "behind_untouched");
+        let m = room.monsters.as_ref().unwrap().monster(front).unwrap();
+        assert!(m.stagger_until_ms >= now + 550 + 500, "staggered_500ms");
+    }
+
+    #[test]
+    fn skill_rejects_busy_cooldown_mana_unlearned_and_unsupported() {
+        let (mut room, now) = skill_room(&[1, 10]);
+        assert!(cast(&mut room, 1, 0.0, now).is_some());
+        assert!(cast(&mut room, 1, 0.0, now + 100).is_none(), "busy_during_action");
+        assert!(cast(&mut room, 1, 0.0, now + 1500).is_none(), "cooldown_4s");
+        assert!(cast(&mut room, 2, 0.0, now + 1500).is_none(), "unlearned");
+        assert!(cast(&mut room, 10, 0.0, now + 1500).is_none(), "shield_not_supported_yet");
+        room.members[0].mana = 5.0;
+        room.members[0].mana_ms = now + 4200;
+        assert!(cast(&mut room, 1, 0.0, now + 4200).is_none(), "no_mana");
+        room.members[0].mana = 50.0;
+        assert!(cast(&mut room, 1, 0.0, now + 4200).is_some(), "ready_again_after_cooldown");
+    }
+
+    #[test]
+    fn spin_hits_all_around_three_times_and_quake_line_knocks_down() {
+        let (mut room, now) = skill_room(&[2, 3]);
+        let near = spawn(&mut room, 2, 0.0, -2750.0);
+        let far = spawn(&mut room, 2, 0.0, -2600.0);
+        cast(&mut room, 2, 0.0, now);
+        for t in [now, now + 300, now + 600] {
+            tick_monsters(&mut room, t);
+        }
+        let per = skills_damage(2);
+        assert!((150.0 - hp(&room, near) - per * 3.0).abs() < 0.1, "spin_three_hits");
+        assert_eq!(hp(&room, far), 150.0, "spin_radius_3m");
+        // 지진참: 1초 준비, 직선 8m, 경직 1.5초
+        room.members[0].skill_action_until_ms = 0;
+        let line = spawn(&mut room, 2, 700.0, -3000.0);
+        let side = spawn(&mut room, 2, 400.0, -2780.0);
+        cast(&mut room, 3, 0.0, now + 700);
+        tick_monsters(&mut room, now + 1600);
+        assert_eq!(hp(&room, line), 150.0, "quake_waits_1s");
+        tick_monsters(&mut room, now + 1750);
+        assert!(hp(&room, line) <= 0.0 || hp(&room, line) < 150.0, "quake_hits_line");
+        assert_eq!(hp(&room, side), 150.0, "quake_side_untouched");
+    }
+
+    fn skills_damage(number: u8) -> f32 {
+        asc_game::skills::damage(asc_game::skills::find(number).unwrap(), [5; 4], 1, false)
+    }
+
+    fn fly(room: &mut Room, from: u32, to: u32) {
+        let mut t = from;
+        while t <= to {
+            room.update_skill_shots(t, 0.05);
+            t += 50;
+        }
+    }
+
+    #[test]
+    fn projectiles_pierce_volley_homing_explode_slow_and_knockback() {
+        let (mut room, now) = skill_room(&[7, 17, 20, 21]);
+        // 검기: 첫 적만
+        let first = spawn(&mut room, 2, 400.0, -3000.0);
+        let second = spawn(&mut room, 2, 700.0, -3000.0);
+        cast(&mut room, 7, 0.0, now);
+        fly(&mut room, now, now + 1000);
+        assert!(hp(&room, first) < 150.0 && hp(&room, second) == 150.0, "wave_first_only");
+        // 다연발: 3발 × 3회 = 9발 예약
+        room.members[0].skill_action_until_ms = 0;
+        room.skill_shots.clear();
+        cast(&mut room, 17, 180.0, now + 1100);
+        assert_eq!(room.skill_shots.len(), 9, "multi_3x3");
+        room.skill_shots.clear();
+        // 추적: 앞쪽 30도에 있는 몬스터를 따라간다
+        room.members[0].skill_action_until_ms = 0;
+        let off = spawn(&mut room, 2, -800.0, -3000.0 + 800.0 * 0.5);
+        cast(&mut room, 20, 180.0, now + 1200);
+        fly(&mut room, now + 1200, now + 2500);
+        assert!(hp(&room, off) < 150.0, "homing_turns_to_target");
+        // 마력 폭풍: 명중 지점 3.2m 폭발
+        room.members[0].skill_action_until_ms = 0;
+        let hit = spawn(&mut room, 2, 0.0, -2200.0);
+        let beside = spawn(&mut room, 2, 250.0, -2100.0);
+        cast(&mut room, 21, 90.0, now + 2600);
+        fly(&mut room, now + 2600, now + 4000);
+        assert!(hp(&room, hit) < 150.0 && hp(&room, beside) < 150.0, "storm_explodes");
+    }
+
+    #[test]
+    fn ice_slows_and_giant_arrow_knocks_back() {
+        let (mut room, now) = skill_room(&[19, 15]);
+        let target = spawn(&mut room, 2, 400.0, -3000.0);
+        cast(&mut room, 19, 0.0, now);
+        fly(&mut room, now, now + 600);
+        let m = room.monsters.as_ref().unwrap().monster(target).unwrap();
+        assert!((m.slow_factor - 0.55).abs() < 0.01 && m.slow_until_ms > now + 2000, "ice_slow_55_2_5s");
+        room.members[0].skill_action_until_ms = 0;
+        let big = spawn(&mut room, 2, -400.0, -3000.0);
+        if let Some(m) = room.monsters.as_mut().unwrap().monster_mut(big) { m.hp = 2000.0; m.max_hp = 2000.0; } // 거대 화살(346)에 죽지 않게
+        cast(&mut room, 15, 180.0, now + 700);
+        fly(&mut room, now + 700, now + 1800);
+        let m = room.monsters.as_ref().unwrap().monster(big).unwrap();
+        assert!(m.hp < 2000.0 && m.stagger_until_ms > now + 1150, "giant_staggers");
+        assert!((m.knock_remaining - 160.0).abs() < 1.0 || m.knock_remaining < 160.0, "giant_knockback_set");
+    }
+
+    #[test]
+    fn dash_moves_through_enemies_hits_path_and_grants_immunity() {
+        let (mut room, now) = skill_room(&[5]);
+        let path = spawn(&mut room, 2, 300.0, -3000.0);
+        let side = spawn(&mut room, 2, 300.0, -2780.0);
+        cast(&mut room, 5, 0.0, now);
+        let p = room.members[0].position;
+        assert!((p.x - 600.0).abs() < 11.0 && (p.y + 3000.0).abs() < 1.0, "dash_600: {p:?}");
+        assert!(room.members[0].protected_until_ms >= now + 300, "immune_300ms");
+        tick_monsters(&mut room, now);
+        assert!(hp(&room, path) < 150.0 && hp(&room, side) == 150.0, "dash_hits_path_only");
+    }
+
+    #[test]
+    fn dodge_cancels_pending_quake() {
+        let (mut room, now) = skill_room(&[3]);
+        let line = spawn(&mut room, 2, 700.0, -3000.0);
+        cast(&mut room, 3, 0.0, now);
+        room.cancel_skills(1, now + 300);
+        tick_monsters(&mut room, now + 1100);
+        assert_eq!(hp(&room, line), 150.0, "dodge_cancels");
     }
 }

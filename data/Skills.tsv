@@ -1,0 +1,32 @@
+# 스킬 표: 클라이언트(UCLSkillComponent::AllSkills)와 서버(Ascension-Server data/Skills.tsv, 같은 파일 복사)가 함께 읽는다.
+# 수치를 바꾸면 이 파일 하나만 고치고 서버 저장소 data/Skills.tsv에도 그대로 복사한다. 실행 코드(판정 모양별 동작)는 CLSwordSkills.cpp·CLBowSkills.cpp와 서버 room/skills.rs.
+# 번호 = 무기(검 0, 활 1) × 12 + 스탯(힘 0, 민첩 1, 지능 2, 체력 3) × 3 + 티어(초급 0, 중급 1, 고급 2) + 1. 서버 패킷·저장에 쓴다.
+# 거리·반경: cm. 반각: 도(부채꼴). 속도: cm/s, 0보다 크면 투사체. 배율: 1타 피해 배율(200% = 2). 타수·간격: 몇 번, 몇 초 간격으로 치는가.
+# 쿨·마나·준비·동작: 초·마나·초(준비가 끝나는 순간 판정)·초(이 동안 다른 행동을 막음). 경직: 맞은 적이 멈추는 초.
+# 추가: 키=값;… immune(돌진 무적 초) shield·shieldTime(최대 체력 비율·초) heavy(무거운 검 동작) pierce(투사체가 맞힐 수) arrows·spread(한 번에 쏘는 화살 수·사이 각도)
+#   knockback(cm) slow·slowTime(이동 속도 배율·초) explode(명중 지점 폭발 반경 cm) homingAngle·turnRate(추적 대상 찾는 반각·초당 회전 도) charge·chargeMin(최대 충전 초·최소 충전 피해 비율) heal(체력 회복량)
+Id	Number	Weapon	Stat	Tier	Shape	Name	Range	Radius	HalfAngle	Speed	Multiplier	Hits	Interval	Cooldown	Mana	Cast	Action	Stagger	Params	Effect
+Sword.Smash	1	Sword	Strength	Basic	Cone	강타	220	0	40	0	2.0	1	0	4	10	0.55	1.3	0.5	heavy=1	적 경직 0.5초
+Sword.Spin	2	Sword	Strength	Intermediate	Circle	회전베기	0	300	0	0	1.2	3	0.3	10	25	0	0.9	0		시전 중 슈퍼아머
+Sword.Quake	3	Sword	Strength	Advanced	Line	지진참	800	120	0	0	12.0	1	0	40	60	1	1.4	1.5		검을 들어 1초 준비 후 지면 강타, 넘어뜨림 1.5초
+Sword.Quick	4	Sword	Agility	Basic	Cone	빠른 베기	200	0	45	0	0.9	2	0.2	2	5	0	0.4	0		공격 속도의 영향을 받음
+Sword.Shadow	5	Sword	Agility	Intermediate	Dash	그림자 이동	600	80	0	0	1.5	1	0	8	20	0	0.3	0	immune=0.3	이동 중 무적 0.3초, 이동 후 3초간 치명타 +20%
+Sword.Thunder	6	Sword	Agility	Advanced	Dash	벽력일섬	1000	90	0	0	10.0	1	0	35	50	0	0.5	0	immune=0.5	돌진 중 무적
+Sword.Wave	7	Sword	Intelligence	Basic	Projectile	검기 발사	1200	55	0	1400	1.8	1	0	3	15	0	0.4	0	pierce=1	첫 적에게만 적중
+Sword.Arcane	8	Sword	Intelligence	Intermediate	Self	마검 발현	0	0	0	0	0	0	0	30	40	0	0.4	0		10초간 사거리 +50%, 평타마다 마법 피해 40% 추가
+Sword.Excalibur	9	Sword	Intelligence	Advanced	Circle	엑스칼리버	0	600	0	0	15.0	1	0	60	100	1.5	1.9	0		1.5초 준비 후 거대 빛의 검 낙하
+Sword.Shield	10	Sword	Vitality	Basic	Self	보호막	0	0	0	0	0	0	0	15	20	0	0.3	0	shield=0.2;shieldTime=5	5초간 최대 체력 20% 피해 흡수
+Sword.Thirst	11	Sword	Vitality	Intermediate	Self	피의 갈증	0	0	0	0	0	0	0	30	30	0	0.4	0		10초간 잃은 체력 10%당 공격력 +5%(최대 40%), 피흡 15%
+Sword.Giant	12	Sword	Vitality	Advanced	Self	거대화	0	0	0	0	0	0	0	60	50	0	0.6	0		15초간 크기 1.5배, 최대 체력 +30%, 받는 피해 -30%, 넉백 면역, 주변 8m 도발 3초
+Bow.Power	13	Bow	Strength	Basic	Projectile	강궁 사격	1800	35	0	2300	2.5	1	0	4	10	0	0.9	0	pierce=1;charge=0.75;chargeMin=0.6	최대 0.75초 충전, 피해 150~250%
+Bow.Pierce	14	Bow	Strength	Intermediate	Line	꿰뚫기	1900	45	0	0	4.0	1	0	10	25	0.2	0.55	0		직선상 모든 적 관통
+Bow.Giant	15	Bow	Strength	Advanced	Projectile	거대 화살	1900	95	0	1650	11.0	1	0	40	60	0.45	0.8	0.8	pierce=1;knockback=160	넉백 및 0.8초 경직
+Bow.Rapid	16	Bow	Agility	Basic	Projectile	속사	1500	30	0	2600	1.5	1	0	2	5	0	0.3	0	pierce=1	빠른 발사
+Bow.Multi	17	Bow	Agility	Intermediate	Cone	다연발	1500	25	0	2200	1.3	3	0.16	10	28	0	0.5	0	pierce=1;arrows=3;spread=12	부채꼴 화살 3발을 3회 발사
+Bow.Shadow	18	Bow	Agility	Advanced	Line	그림자 사격	2200	35	0	0	10.0	1	0	38	55	0.1	0.45	0		빠른 장거리 관통 사격
+Bow.Ice	19	Bow	Intelligence	Basic	Projectile	얼음 화살	1500	30	0	2000	1.7	1	0	4	12	0	0.35	0	pierce=1;slow=0.55;slowTime=2.5	2.5초 이동 둔화
+Bow.Homing	20	Bow	Intelligence	Intermediate	Projectile	추적 화살	1800	35	0	1550	3.6	1	0	9	25	0	0.45	0	pierce=1;homingAngle=35;turnRate=270	전방의 가장 가까운 대상 추적
+Bow.Storm	21	Bow	Intelligence	Advanced	Projectile	마력 폭풍	1700	50	0	1800	10.0	1	0	45	65	0.35	0.7	0	pierce=1;explode=320	명중 시 주변 320cm 폭발
+Bow.Shield	22	Bow	Vitality	Basic	Self	보호막(활)	0	0	0	0	0	0	0	5	15	0	0.3	0		피해 흡수 연결 대기
+Bow.Bind	23	Bow	Vitality	Intermediate	Projectile	속박 화살	1550	36	0	2000	3.0	1	0	11	27	0	0.45	1.8	pierce=1	1.8초 이동 속박
+Bow.Heal	24	Bow	Vitality	Advanced	Circle	치유의 비	0	450	0	0	0	0	0	50	70	0.35	0.65	0	heal=45	반경 450cm 내 체력 45 회복

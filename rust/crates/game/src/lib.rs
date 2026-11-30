@@ -11,6 +11,7 @@ pub mod match_rules;
 pub mod monsters;
 pub mod progression;
 pub mod rng;
+pub mod skills;
 pub mod room_layout;
 
 pub use collision::CollisionMap;

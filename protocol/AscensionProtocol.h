@@ -15,7 +15,7 @@
 
 namespace asc::proto
 {
-    inline constexpr std::uint16_t kVersion = 9;
+    inline constexpr std::uint16_t kVersion = 10;
     inline constexpr std::uint16_t kMaxPacketSize = 4096;
     inline constexpr std::size_t kNameLength = 32;     // UTF-8, 널 문자 포함
     inline constexpr std::uint8_t kMaxPracticePlayers = 3; // 연습 방 최대 인원
@@ -66,6 +66,20 @@ namespace asc::proto
         S_Loadout = 32,
         C_Interact = 33,     // v9: 상호작용(황금 고블린 발자국)
         S_GoblinState = 34,  // v9: 황금 고블린 상태
+        C_SkillCast = 35,    // v10: 스킬 사용
+        S_SkillCast = 36,    // v10: 스킬 사용 결과(방 전체)
+    };
+
+    // v10: 스킬 사용 결과
+    enum class SkillCastResult : std::uint8_t
+    {
+        Ok = 0,
+        NotLearned = 1,  // 배우지 않은 스킬
+        Cooldown = 2,    // 재사용 대기 중
+        NoMana = 3,      // 마나 부족
+        Busy = 4,        // 다른 동작 중
+        Dead = 5,        // 죽었거나 균열 밖·안 등 쓸 수 없는 상태
+        Unsupported = 6, // 서버 판정이 아직 없는 스킬
     };
 
     // 방 종류. 같은 teamCode라도 모드가 다르면 다른 방이다.
@@ -174,6 +188,7 @@ namespace asc::proto
     {
         RiftEnter = 1,
         RiftExit = 2,
+        SkillDash = 3, // v10: 돌진 스킬(그림자 이동·벽력일섬)
     };
 
     // 스킬 번호 = 무기 × 12 + 스탯 × 3 + 티어 + 1 (무기 0 검·1 활, 스탯 0 힘·1 민첩·2 지능·3 체력, 티어 0 초급·1 중급·2 고급)
@@ -598,6 +613,31 @@ namespace asc::proto
         std::uint32_t rewardGold;                     // 잡은 팀 한 사람마다 받는 골드
     };
 
+    // v10: 스킬 사용. 서버가 배운 스킬·재사용 대기·마나를 확인하고 명중 시각에 몬스터와 다른 팀 플레이어를 판정한다.
+    struct C_SkillCast
+    {
+        PacketHeader header;
+        std::uint8_t skillNumber;     // 1~24 (Data/Skills.tsv)
+        float yaw;                    // 조준 방향(도)
+        std::uint32_t pressServerMs;  // 누른 시각(서버 시각 추정)
+        float charge;                 // 충전형(강궁 사격) 0~1, 그 밖은 0
+    };
+
+    // v10: 스킬 사용 결과. 방 전체에 보낸다(다른 사람 화면 표시용). result가 Ok가 아니면 쓴 사람에게만 보낸다.
+    struct S_SkillCast
+    {
+        PacketHeader header;
+        std::uint32_t playerId;
+        std::uint8_t skillNumber;
+        SkillCastResult result;
+        float yaw;
+        float x, y;                       // 시전 위치
+        std::uint32_t startServerMs;      // 시전 시작
+        std::uint32_t hitServerMs;        // 첫 판정 시각(준비 시간 끝)
+        float manaAfter;                  // 쓴 사람의 남은 마나(서버 값)
+        std::uint32_t cooldownEndServerMs; // 이 스킬을 다시 쓸 수 있는 시각
+    };
+
     struct SkillSlot
     {
         std::uint8_t skillNumber; // 0 = 빈 칸
@@ -678,6 +718,8 @@ namespace asc::proto
     static_assert(sizeof(S_Loadout) == 35);
     static_assert(sizeof(C_Interact) == 5);
     static_assert(sizeof(S_GoblinState) == 48);
+    static_assert(sizeof(C_SkillCast) == 17);
+    static_assert(sizeof(S_SkillCast) == 38);
 
     // 패킷 타입 → PacketId
     template <class T> struct IdOf;
@@ -713,6 +755,8 @@ namespace asc::proto
     template <> struct IdOf<S_Loadout> { static constexpr PacketId value = PacketId::S_Loadout; };
     template <> struct IdOf<C_Interact> { static constexpr PacketId value = PacketId::C_Interact; };
     template <> struct IdOf<S_GoblinState> { static constexpr PacketId value = PacketId::S_GoblinState; };
+    template <> struct IdOf<C_SkillCast> { static constexpr PacketId value = PacketId::C_SkillCast; };
+    template <> struct IdOf<S_SkillCast> { static constexpr PacketId value = PacketId::S_SkillCast; };
 
     // 헤더가 채워진 빈 패킷을 만든다. 예: auto p = Make<C_Login>();
     template <class T>
