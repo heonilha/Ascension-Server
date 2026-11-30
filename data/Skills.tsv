@@ -5,10 +5,11 @@
 # 쿨·마나·준비·동작: 초·마나·초(준비가 끝나는 순간 판정)·초(이 동안 다른 행동을 막음). 경직: 맞은 적이 멈추는 초.
 # 추가: 키=값;… immune(돌진 무적 초) shield·shieldTime(최대 체력 비율·초) heavy(무거운 검 동작) pierce(투사체가 맞힐 수) arrows·spread(한 번에 쏘는 화살 수·사이 각도)
 #   duration(버프 초) range(기본 공격 사거리 증가 비율) magic(평타 추가 마법 피해 비율) perLost·maxBonus(잃은 체력 10%당 공격력 증가·최대) lifesteal(피흡 비율) scale·hp·taken(크기·최대 체력 증가·받는 피해 배율) taunt·tauntTime(도발 반경 cm·초)
+#   superArmor(시전 중 경직·밀쳐내기 면역) root(Stagger 초를 플레이어에게는 속박으로: 이동·회피만 막음). 플레이어에게 거는 경직·둔화·밀쳐내기도 같은 값(v12)
 #   knockback(cm) slow·slowTime(이동 속도 배율·초) explode(명중 지점 폭발 반경 cm) homingAngle·turnRate(추적 대상 찾는 반각·초당 회전 도) charge·chargeMin(최대 충전 초·최소 충전 피해 비율) heal(체력 회복량)
 Id	Number	Weapon	Stat	Tier	Shape	Name	Range	Radius	HalfAngle	Speed	Multiplier	Hits	Interval	Cooldown	Mana	Cast	Action	Stagger	Params	Effect
 Sword.Smash	1	Sword	Strength	Basic	Cone	강타	220	0	40	0	2.0	1	0	4	10	0.55	1.3	0.5	heavy=1	적 경직 0.5초
-Sword.Spin	2	Sword	Strength	Intermediate	Circle	회전베기	0	300	0	0	1.2	3	0.3	10	25	0	0.9	0		시전 중 슈퍼아머
+Sword.Spin	2	Sword	Strength	Intermediate	Circle	회전베기	0	300	0	0	1.2	3	0.3	10	25	0	0.9	0	superArmor=1	시전 중 슈퍼아머
 Sword.Quake	3	Sword	Strength	Advanced	Line	지진참	800	120	0	0	12.0	1	0	40	60	1	1.4	1.5		검을 들어 1초 준비 후 지면 강타, 넘어뜨림 1.5초
 Sword.Quick	4	Sword	Agility	Basic	Cone	빠른 베기	200	0	45	0	0.9	2	0.2	2	5	0	0.4	0		공격 속도의 영향을 받음
 Sword.Shadow	5	Sword	Agility	Intermediate	Dash	그림자 이동	600	80	0	0	1.5	1	0	8	20	0	0.3	0	immune=0.3	이동 중 무적 0.3초, 이동 후 3초간 치명타 +20%
@@ -29,5 +30,5 @@ Bow.Ice	19	Bow	Intelligence	Basic	Projectile	얼음 화살	1500	30	0	2000	1.7	1	
 Bow.Homing	20	Bow	Intelligence	Intermediate	Projectile	추적 화살	1800	35	0	1550	3.6	1	0	9	25	0	0.45	0	pierce=1;homingAngle=35;turnRate=270	전방의 가장 가까운 대상 추적
 Bow.Storm	21	Bow	Intelligence	Advanced	Projectile	마력 폭풍	1700	50	0	1800	10.0	1	0	45	65	0.35	0.7	0	pierce=1;explode=320	명중 시 주변 320cm 폭발
 Bow.Shield	22	Bow	Vitality	Basic	Self	보호막(활)	0	0	0	0	0	0	0	5	15	0	0.3	0		피해 흡수 연결 대기
-Bow.Bind	23	Bow	Vitality	Intermediate	Projectile	속박 화살	1550	36	0	2000	3.0	1	0	11	27	0	0.45	1.8	pierce=1	1.8초 이동 속박
+Bow.Bind	23	Bow	Vitality	Intermediate	Projectile	속박 화살	1550	36	0	2000	3.0	1	0	11	27	0	0.45	1.8	pierce=1;root=1	1.8초 이동 속박
 Bow.Heal	24	Bow	Vitality	Advanced	Circle	치유의 비	0	450	0	0	0	0	0	50	70	0.35	0.65	0	heal=45	반경 450cm 내 체력 45 회복

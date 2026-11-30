@@ -15,7 +15,7 @@
 
 namespace asc::proto
 {
-    inline constexpr std::uint16_t kVersion = 11;
+    inline constexpr std::uint16_t kVersion = 12;
     inline constexpr std::uint16_t kMaxPacketSize = 4096;
     inline constexpr std::size_t kNameLength = 32;     // UTF-8, 널 문자 포함
     inline constexpr std::uint8_t kMaxPracticePlayers = 3; // 연습 방 최대 인원
@@ -68,6 +68,16 @@ namespace asc::proto
         S_GoblinState = 34,  // v9: 황금 고블린 상태
         C_SkillCast = 35,    // v10: 스킬 사용
         S_SkillCast = 36,    // v10: 스킬 사용 결과(방 전체)
+        S_PlayerStatus = 37, // v12: 플레이어 상태이상(경직·속박·둔화·밀쳐내기)
+    };
+
+    // v12: 플레이어 상태이상. 서버가 이동 입력을 제한하고, 클라이언트도 같은 제한으로 예측한다.
+    enum class StatusKind : std::uint8_t
+    {
+        Stun = 1,      // 경직: 이동·회피·공격·스킬 불가
+        Root = 2,      // 속박: 이동·회피 불가(공격·스킬은 가능)
+        Slow = 3,      // 둔화: 이동 입력 길이를 factor 이하로
+        Knockback = 4, // 밀쳐내기: 서버가 위치를 x, y로 옮겼다(벽 앞까지)
     };
 
     // v10: 스킬 사용 결과
@@ -639,6 +649,17 @@ namespace asc::proto
         std::uint32_t cooldownEndServerMs; // 이 스킬을 다시 쓸 수 있는 시각
     };
 
+    // v12: 플레이어 상태이상. 방 전체에 보낸다(다른 사람 표시용).
+    struct S_PlayerStatus
+    {
+        PacketHeader header;
+        std::uint32_t targetId;
+        StatusKind kind;
+        std::uint32_t untilServerMs; // 끝나는 시각(밀쳐내기는 적용 시각)
+        float factor;                // 둔화: 이동 입력 길이 상한(0~1). 그 밖은 0
+        float x, y;                  // 밀쳐내기: 옮겨진 위치. 그 밖은 맞은 위치
+    };
+
     struct SkillSlot
     {
         std::uint8_t skillNumber; // 0 = 빈 칸
@@ -721,6 +742,7 @@ namespace asc::proto
     static_assert(sizeof(S_GoblinState) == 48);
     static_assert(sizeof(C_SkillCast) == 17);
     static_assert(sizeof(S_SkillCast) == 38);
+    static_assert(sizeof(S_PlayerStatus) == 25);
 
     // 패킷 타입 → PacketId
     template <class T> struct IdOf;
@@ -758,6 +780,7 @@ namespace asc::proto
     template <> struct IdOf<S_GoblinState> { static constexpr PacketId value = PacketId::S_GoblinState; };
     template <> struct IdOf<C_SkillCast> { static constexpr PacketId value = PacketId::C_SkillCast; };
     template <> struct IdOf<S_SkillCast> { static constexpr PacketId value = PacketId::S_SkillCast; };
+    template <> struct IdOf<S_PlayerStatus> { static constexpr PacketId value = PacketId::S_PlayerStatus; };
 
     // 헤더가 채워진 빈 패킷을 만든다. 예: auto p = Make<C_Login>();
     template <class T>

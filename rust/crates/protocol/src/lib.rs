@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(not(target_endian = "little"))]
 compile_error!("프로토콜은 리틀 엔디언 전용이다.");
 
-pub const VERSION: u16 = 11;
+pub const VERSION: u16 = 12;
 pub const MAX_PACKET_SIZE: u16 = 4096;
 /// UTF-8, 널 문자 포함
 pub const NAME_LENGTH: usize = 32;
@@ -101,6 +101,21 @@ wire_enum! {
         SGoblinState = 34,
         CSkillCast = 35,
         SSkillCast = 36,
+        SPlayerStatus = 37,
+    }
+}
+
+wire_enum! {
+    /// 플레이어 상태이상(`SPlayerStatus`, v12)
+    StatusKind: u8 {
+        /// 이동·회피·공격·스킬 불가
+        Stun = 1,
+        /// 이동·회피 불가
+        Root = 2,
+        /// 이동 입력 길이를 factor 이하로
+        Slow = 3,
+        /// 서버가 위치를 x, y로 옮겼다
+        Knockback = 4,
     }
 }
 
@@ -828,6 +843,21 @@ packet! {
 }
 
 packet! {
+    /// 플레이어 상태이상(v12). 방 전체에 보낸다.
+    SPlayerStatus [25] {
+        target_id: u32,
+        /// `StatusKind` 값
+        kind: u8,
+        /// 끝나는 시각(밀쳐내기는 적용 시각)
+        until_server_ms: u32,
+        /// 둔화: 이동 입력 길이 상한
+        factor: f32,
+        x: f32,
+        y: f32,
+    }
+}
+
+packet! {
     /// 상호작용. 발자국 2.5m 안에서 1(조사 시작)을 보내면 3초 동안 조사한다(움직이거나 맞으면 끊긴다).
     CInteract [5] { action: u8 }
 }
@@ -1027,8 +1057,10 @@ mod tests {
     #[test]
     fn unknown_enum_values_are_rejected() {
         assert_eq!(PacketId::from_raw(7), None);
-        assert_eq!(PacketId::from_raw(37), None);
+        assert_eq!(PacketId::from_raw(38), None);
         assert_eq!(SkillCastResult::from_raw(7), None);
+        assert_eq!(StatusKind::from_raw(5), None);
+        assert_eq!(StatusKind::from_raw(0), None);
         assert_eq!(GoblinPhase::from_raw(4), None);
         assert_eq!(MoveState::from_raw(7), None);
         assert_eq!(RiftPhase::from_raw(6), None);

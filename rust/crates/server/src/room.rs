@@ -18,6 +18,7 @@ mod goblin;
 mod loadout;
 mod rift;
 mod skills;
+mod status;
 mod visibility;
 
 use asc_game::combat_rules::{allowed_rewind_ms, capacity_for, clamp_press_time, in_iframe, rules_for, COOLDOWN_SLACK_MS};
@@ -271,6 +272,15 @@ struct Member {
     arcane_until_ms: u32,
     thirst_until_ms: u32,
     giant_until_ms: u32,
+    /// 상태이상(v12, room/status.rs): 끝나는 시각(0 = 없음), 둔화 이동 입력 상한, 슈퍼아머(경직·밀쳐내기 면역)
+    stun_until_ms: u32,
+    root_until_ms: u32,
+    slow_until_ms: u32,
+    slow_factor: f32,
+    super_armor_until_ms: u32,
+    /// 마지막으로 경직된 시각과 그때의 다음 스킬 번호: 그 전에 시전해 아직 판정 전인 스킬은 끊긴다
+    interrupt_ms: u32,
+    interrupt_tag: u32,
 }
 
 struct ActiveAttack {
@@ -296,6 +306,10 @@ struct ActiveAttack {
     line_length: f32,
     /// 스킬 시전 번호(0 = 스킬 아님). 회피로 취소할 때 쓴다
     skill_tag: u32,
+    /// 맞으면 거는 상태이상(스킬)
+    effects: status::Effects,
+    /// 시전자가 경직되어 끊겼다
+    cancelled: bool,
     /// 판정을 끝낸 플레이어
     resolved: Vec<u32>,
 }
@@ -318,6 +332,8 @@ impl ActiveAttack {
             only_target_id: 0,
             line_length: 0.0,
             skill_tag: 0,
+            effects: status::Effects::default(),
+            cancelled: false,
             resolved: Vec::new(),
         }
     }
@@ -650,6 +666,13 @@ impl Room {
             arcane_until_ms: 0,
             thirst_until_ms: 0,
             giant_until_ms: 0,
+            stun_until_ms: 0,
+            root_until_ms: 0,
+            slow_until_ms: 0,
+            slow_factor: 1.0,
+            super_armor_until_ms: 0,
+            interrupt_ms: 0,
+            interrupt_tag: 0,
         };
 
         self.goblin.dirty = true; // 황금 고블린 상태를 새로 온 사람에게도
@@ -742,6 +765,7 @@ impl Room {
 
     fn input(&mut self, player_id: u32, packet: &CInput, commands: &[InputCommand]) {
         let Some(index) = self.find(player_id) else { return };
+        let status_ms = server_time_ms();
         let member = &mut self.members[index];
 
         // 처리권: 실제 시간만큼 쌓인다. 입력을 더 빨리 보내도(속도 조작) 초당 약 62틱(60 × 1.03) 넘게 움직일 수 없다.
@@ -767,7 +791,8 @@ impl Room {
                 continue;
             }
             member.input_credits -= 1.0;
-            asc_movement::step(&mut member.sim, command, world);
+            let command = status::limit_input(member, command, status_ms); // 경직·속박·둔화
+            asc_movement::step(&mut member.sim, &command, world);
         }
         if self.options.map.is_none() {
             // 지형을 끈 시험 실행: 맵 범위만 지킨다
@@ -802,12 +827,16 @@ impl Room {
 
     fn dodge(&mut self, player_id: u32, packet: &CDodge) {
         let Some(index) = self.find(player_id) else { return };
+        let arrival_ms = server_time_ms();
+        if !self.can_dodge(index, arrival_ms) {
+            log!("방 {} 회피 거부(경직·속박): {}", self.team_code, self.members[index].name);
+            return;
+        }
         let member = &mut self.members[index];
         if member.dead {
             return;
         }
 
-        let arrival_ms = server_time_ms();
         let press_ms = packet.press_server_ms;
         let allowed = allowed_rewind_ms(&self.rules, member.rtt_ms);
         let accepted_ms = clamp_press_time(press_ms, arrival_ms, allowed);
@@ -841,6 +870,9 @@ impl Room {
             return;
         }
         let now_ms = server_time_ms();
+        if self.stunned(index, now_ms) {
+            return; // 경직 중에는 공격하지 못한다
+        }
         let kind = AttackKind::from_raw(packet.kind);
 
         // 검기(투사체)는 몬스터를 친다(두 모드 공통).
@@ -1468,6 +1500,10 @@ impl Room {
         // 그때까지 도착한 회피는 누른 시각이 명중 전이면 모두 반영된다.
         let mut attacks = std::mem::take(&mut self.attacks);
         for attack in &mut attacks {
+            if attack.skill_tag != 0 && self.interrupted(attack) {
+                attack.cancelled = true; // 같은 판정 중에 시전자가 경직됐다
+                continue;
+            }
             for index in 0..self.members.len() {
                 let member = &self.members[index];
                 let player_id = member.player_id;
@@ -1492,7 +1528,7 @@ impl Room {
         }
         // 허용 되감기는 상한을 넘지 않으므로 이 시점이면 모든 플레이어 판정이 끝났다.
         let expire_after = self.rules.rewind_cap_ms as u32 + 200;
-        attacks.retain(|attack| now_ms <= attack.hit_ms + expire_after);
+        attacks.retain(|attack| !attack.cancelled && now_ms <= attack.hit_ms + expire_after);
         self.attacks = attacks;
     }
 
@@ -1583,6 +1619,9 @@ impl Room {
             self.mark_combat(attack.attacker_id, attack.hit_ms);
             if attack.attacker_id != 0 {
                 self.lifesteal(attack.attacker_id, result.damage, attack.hit_ms); // 피의 갈증
+            }
+            if !died {
+                self.apply_effects(index, attack, attack.hit_ms); // 경직·속박·둔화·밀쳐내기
             }
         }
         if died {
@@ -2534,5 +2573,99 @@ mod tests {
         assert!((room.taken_scale(0, now + 10) - 0.7).abs() < 1e-4, "taken_70");
         room.update_buffs(now + 15_100);
         assert_eq!(room.members[0].hp, 100.0, "back_to_100_after_15s");
+    }
+
+    // ---- 플레이어 상태이상(v12): 경직·속박·둔화·밀쳐내기 ----
+
+    fn cast_by(room: &mut Room, id: u32, number: u8, yaw: f32, now: u32) -> bool {
+        let index = room.find(id).unwrap();
+        if !room.members[index].loadout.slots.iter().flatten().any(|s| s.number == number) {
+            let free = room.members[index].loadout.slots.iter().position(|s| s.is_none()).unwrap();
+            room.members[index].loadout.slots[free] = Some(asc_game::loadout::LearnedSkill { number, rank: 1, awakened: false });
+        }
+        let mut packet = make::<CSkillCast>();
+        packet.skill_number = number;
+        packet.yaw = yaw;
+        let before = room.members[index].skill_action_until_ms;
+        room.skill_cast(id, &packet, now);
+        room.members[index].skill_action_until_ms != before
+    }
+
+    fn run_input(x: f32, y: f32, dodge: bool) -> InputCommand {
+        InputCommand { move_x: x, move_y: y, flags: if dodge { asc_movement::INPUT_DODGE } else { 0 }, dodge_x: 1.0, dodge_y: 0.0 }
+    }
+
+    #[test]
+    fn smash_stuns_enemy_player_blocks_actions_and_interrupts_casting() {
+        let (mut room, now) = pvp_room(&[1]);
+        let enemy = room.find(2).unwrap();
+        assert!(cast_by(&mut room, 2, 3, 180.0, now), "enemy_starts_quake"); // 1초 준비
+        assert!(cast(&mut room, 1, 0.0, now).is_some()); // 강타 0.55초
+        room.update_combat(now + 900);
+        assert_eq!(room.members[enemy].stun_until_ms, now + 550 + 500, "stun_500ms_from_hit");
+        assert!(room.stunned(enemy, now + 700) && !room.can_dodge(enemy, now + 700), "stunned_no_dodge");
+        let limited = status::limit_input(&room.members[enemy], &run_input(1.0, 0.0, true), now + 700);
+        assert!(limited.move_x == 0.0 && limited.flags & asc_movement::INPUT_DODGE == 0, "stun_blocks_move_and_dodge");
+        assert!(!cast_by(&mut room, 2, 4, 180.0, now + 700), "stun_blocks_skill");
+        room.update_combat(now + 1600);
+        assert_eq!(player_hp(&room, 1), 100.0, "stun_interrupts_enemy_quake");
+        assert!(!room.stunned(enemy, now + 1100), "stun_ends");
+        let free = status::limit_input(&room.members[enemy], &run_input(1.0, 0.0, false), now + 1100);
+        assert_eq!({ free.move_x }, 1.0, "moves_after_stun");
+    }
+
+    #[test]
+    fn spin_super_armor_ignores_stun() {
+        let (mut room, now) = pvp_room(&[1]);
+        let enemy = room.find(2).unwrap();
+        assert!(cast_by(&mut room, 2, 2, 180.0, now), "enemy_spins");
+        cast(&mut room, 1, 0.0, now);
+        room.update_combat(now + 900);
+        assert!(player_hp(&room, 2) < 100.0 && room.members[enemy].stun_until_ms == 0, "hit_but_not_stunned");
+    }
+
+    #[test]
+    fn ice_slows_bind_roots_and_giant_arrow_knocks_back() {
+        // 얼음 화살: 이동 입력 0.55배, 2.5초
+        let (mut room, now) = pvp_room(&[19]);
+        place(&mut room, 2, 400.0, -3000.0);
+        let enemy = room.find(2).unwrap();
+        cast(&mut room, 19, 0.0, now);
+        fly(&mut room, now, now + 400);
+        room.update_combat(now + 500);
+        let m = &room.members[enemy];
+        assert!((m.slow_factor - 0.55).abs() < 1e-4 && m.slow_until_ms > now + 2400, "ice_slow_055: {} {}", m.slow_factor, m.slow_until_ms);
+        let slowed = status::limit_input(m, &run_input(0.0, -1.0, false), now + 600);
+        assert!(({ slowed.move_y } + 0.55).abs() < 1e-4, "slow_limits_input");
+        assert!(room.can_dodge(enemy, now + 600), "slow_allows_dodge");
+        // 속박 화살: 이동·회피만 막는다(스킬은 된다)
+        let (mut room, now) = pvp_room(&[23]);
+        place(&mut room, 2, 400.0, -3000.0);
+        let enemy = room.find(2).unwrap();
+        cast(&mut room, 23, 0.0, now);
+        fly(&mut room, now, now + 400);
+        room.update_combat(now + 500);
+        assert!(room.members[enemy].root_until_ms > now + 1700 && !room.stunned(enemy, now + 600) && !room.can_dodge(enemy, now + 600), "bind_roots_1_8s");
+        assert!(cast_by(&mut room, 2, 4, 180.0, now + 600), "rooted_can_cast");
+        // 거대 화살: 1.6m 밀쳐냄, 거대화 중이면 면역
+        for giant in [false, true] {
+            let (mut room, now) = pvp_room(&[15]);
+            place(&mut room, 2, 400.0, -3000.0);
+            let enemy = room.find(2).unwrap();
+            room.members[enemy].hp = 1000.0; // 한 방에 쓰러지지 않게
+            if giant {
+                room.members[enemy].giant_until_ms = now + 20_000;
+            }
+            cast(&mut room, 15, 0.0, now);
+            fly(&mut room, now, now + 800);
+            room.update_combat(now + 1500);
+            let x = room.members[enemy].position.x;
+            if giant {
+                assert_eq!(x, 400.0, "giant_immune_to_knockback");
+            } else {
+                assert!((x - 560.0).abs() < 25.0, "knockback_160: {x}");
+                assert_eq!({ room.members[enemy].sim.x }, x, "sim_moved_with_position");
+            }
+        }
     }
 }

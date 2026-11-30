@@ -11,6 +11,7 @@
 //! - 보호막: 받는 피해를 먼저 흡수(resolve). 치유: 시전한 순간 범위 안 아군(연습 방은 모두) 체력 회복, `S_HitResult` Healed로 알린다.
 //! - 버프 스킬(마검 발현·피의 갈증·거대화)은 아직 Unsupported.
 
+use super::status::Effects;
 use super::{buffer, ActiveAttack, Room, BODY_RADIUS, MAX_HP};
 use crate::log;
 use asc_game::monsters::Area;
@@ -54,6 +55,8 @@ pub(super) struct SkillShot {
     slow: f32,
     slow_ms: u32,
     explode: f32,
+    /// 다른 팀 플레이어에게 거는 상태이상
+    effects: Effects,
 }
 
 impl Room {
@@ -75,6 +78,7 @@ impl Room {
         member.shield_hp = 0.0;
         member.shield_until_ms = 0;
         self.clear_buffs(index);
+        self.clear_status(index);
         let member = &mut self.members[index];
         let id = member.player_id;
         self.cancel_skills(id, now_ms);
@@ -110,7 +114,7 @@ impl Room {
 
     /// 다른 팀 플레이어용 범위 공격(매치). 판정 시각은 최소 매치 공격 준비 시간 뒤
     #[allow(clippy::too_many_arguments)]
-    fn player_area(&mut self, owner: u32, team: u8, tag: u32, area: Area, x: f32, y: f32, yaw: f32, damage: f32, hit_ms: u32, now_ms: u32) {
+    fn player_area(&mut self, owner: u32, team: u8, tag: u32, area: Area, x: f32, y: f32, yaw: f32, damage: f32, hit_ms: u32, now_ms: u32, effects: Effects) {
         if self.mode != RoomMode::Match {
             return; // 연습 방은 모두 같은 편
         }
@@ -121,6 +125,7 @@ impl Room {
         attack.attacker_team = team;
         attack.skill_tag = tag;
         attack.yaw = yaw;
+        attack.effects = effects;
         match area {
             Area::Cone { range, half_angle } => {
                 attack.radius = range;
@@ -154,7 +159,7 @@ impl Room {
         if !Self::supported(def) {
             return reject(self, SkillCastResult::Unsupported);
         }
-        if now_ms.wrapping_add(SLACK_MS).wrapping_sub(self.members[index].skill_action_until_ms) as i32 <= 0 {
+        if self.stunned(index, now_ms) || now_ms.wrapping_add(SLACK_MS).wrapping_sub(self.members[index].skill_action_until_ms) as i32 <= 0 {
             return reject(self, SkillCastResult::Busy);
         }
         if let Some(&ready) = self.members[index].skill_cooldowns.get(&number) {
@@ -172,6 +177,9 @@ impl Room {
         member.mana -= def.mana;
         member.skill_cooldowns.insert(number, now_ms + skills::cooldown_ms(def, learned.rank));
         member.skill_action_until_ms = now_ms + def.action_ms.max(def.cast_ms);
+        if def.param("superArmor", 0.0) > 0.0 {
+            member.super_armor_until_ms = member.skill_action_until_ms; // 시전 중 경직·밀쳐내기 면역
+        }
         member.revealed_until_ms = now_ms + super::visibility::ATTACK_REVEAL_MS;
         let mut damage = skills::damage(def, member.loadout.stats, learned.rank, learned.awakened);
         let bonus = self.attack_bonus(index, now_ms); // 피의 갈증(더하기)
@@ -222,6 +230,7 @@ impl Room {
                             homing_angle: def.param("homingAngle", 0.0),
                             turn_rate: def.param("turnRate", 270.0),
                             target: None,
+                            effects: Effects::of(def),
                             stagger_ms: def.stagger_ms,
                             knockback: def.param("knockback", 0.0),
                             slow: def.param("slow", 1.0),
@@ -247,7 +256,7 @@ impl Room {
                         }
                     }
                     for k in 0..hits {
-                        self.player_area(player_id, team, tag, area, x, y, yaw, damage, hit_ms + k * def.interval_ms, now_ms);
+                        self.player_area(player_id, team, tag, area, x, y, yaw, damage, hit_ms + k * def.interval_ms, now_ms, Effects::of(def));
                     }
                 }
             }
@@ -272,7 +281,7 @@ impl Room {
                 if let Some(monsters) = &mut self.monsters {
                     monsters.queue_area(player_id, tag, path, x, y, yaw, damage, now_ms, def.stagger_ms);
                 }
-                self.player_area(player_id, team, tag, path, x, y, yaw, damage, now_ms, now_ms);
+                self.player_area(player_id, team, tag, path, x, y, yaw, damage, now_ms, now_ms, Effects::of(def));
             }
             Shape::SelfOnly if Self::is_buff(def) => self.apply_buff(index, def, now_ms),
             Shape::SelfOnly => {
@@ -439,6 +448,8 @@ impl Room {
                     attack.attacker_id = shot.owner_id;
                     attack.attacker_team = shot.owner_team;
                     attack.only_target_id = target;
+                    attack.yaw = shot.dir_y.atan2(shot.dir_x).to_degrees();
+                    attack.effects = shot.effects;
                     player_hits.push(attack);
                     if shot.explode > 0.0 {
                         let mut blast = ActiveAttack::new(AttackKind::Slash, now_ms, at, at, shot.explode, shot.damage);
