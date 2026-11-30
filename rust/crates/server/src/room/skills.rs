@@ -6,9 +6,12 @@
 //! - 투사체(속도 > 0): 서버가 날린다. 관통 수, 한 번에 여러 발(각도), 연속 발사, 추적, 명중 폭발, 둔화·밀쳐내기·경직.
 //! - 돌진: 벽까지만 옮기고(`S_Teleport` SkillDash) 지나간 길을 직선 판정, 무적(부활 보호와 같은 방식).
 //! - 회피를 하면 아직 판정하지 않은 범위와 아직 쏘지 않은 투사체는 취소된다.
-//! - 1단계 범위: 몬스터만 맞는다. 다른 팀 플레이어 판정·보호막·치유는 다음 단계(지금은 Unsupported로 거부).
+//! - 플레이어(매치, 다른 팀): 범위·돌진은 기존 공격 판정(회피 무적·지연 보정·엄폐·같은 팀 제외)으로, 최소 0.35초(매치 공격 준비) 뒤.
+//!   투사체는 날아가다 닿은 그 사람만 같은 판정으로, 폭발은 원 판정. 플레이어 경직·둔화·밀쳐내기는 아직 없다.
+//! - 보호막: 받는 피해를 먼저 흡수(resolve). 치유: 시전한 순간 범위 안 아군(연습 방은 모두) 체력 회복, `S_HitResult` Healed로 알린다.
+//! - 버프 스킬(마검 발현·피의 갈증·거대화)은 아직 Unsupported.
 
-use super::{buffer, Room};
+use super::{buffer, ActiveAttack, Room, BODY_RADIUS, MAX_HP};
 use crate::log;
 use asc_game::monsters::Area;
 use asc_game::skills::{self, Shape, SkillDef};
@@ -24,6 +27,10 @@ const DASH_BODY: f32 = 40.0;
 
 pub(super) struct SkillShot {
     owner_id: u32,
+    owner_team: u8,
+    /// 0 필드, 1 균열 전투장
+    zone: u8,
+    hit_players: Vec<u32>,
     launch_ms: u32,
     launched: bool,
     x: f32,
@@ -62,6 +69,8 @@ impl Room {
         member.mana_ms = now_ms;
         member.skill_cooldowns.clear();
         member.skill_action_until_ms = now_ms;
+        member.shield_hp = 0.0;
+        member.shield_until_ms = 0;
         let id = member.player_id;
         self.cancel_skills(id, now_ms);
     }
@@ -86,12 +95,39 @@ impl Room {
         }
     }
 
-    /// 서버 판정이 있는 스킬인가(1단계: 몬스터에 피해·효과를 주는 것)
+    /// 서버 판정이 있는 스킬인가: 피해를 주거나, 보호막·치유
     fn supported(def: &SkillDef) -> bool {
         match def.shape {
-            Shape::SelfOnly => false,
-            _ => def.multiplier > 0.0,
+            Shape::SelfOnly => def.param("shield", 0.0) > 0.0,
+            _ => def.multiplier > 0.0 || def.param("heal", 0.0) > 0.0,
         }
+    }
+
+    /// 다른 팀 플레이어용 범위 공격(매치). 판정 시각은 최소 매치 공격 준비 시간 뒤
+    #[allow(clippy::too_many_arguments)]
+    fn player_area(&mut self, owner: u32, team: u8, tag: u32, area: Area, x: f32, y: f32, yaw: f32, damage: f32, hit_ms: u32, now_ms: u32) {
+        if self.mode != RoomMode::Match {
+            return; // 연습 방은 모두 같은 편
+        }
+        let hit_ms = hit_ms.max(now_ms + self.rules.attack_windup_ms as u32);
+        let origin = Vec3 { x, y, z: GROUND_Z };
+        let mut attack = ActiveAttack::new(AttackKind::Slash, hit_ms, origin, origin, 0.0, damage);
+        attack.attacker_id = owner;
+        attack.attacker_team = team;
+        attack.skill_tag = tag;
+        attack.yaw = yaw;
+        match area {
+            Area::Cone { range, half_angle } => {
+                attack.radius = range;
+                attack.half_angle = half_angle;
+            }
+            Area::Circle { radius } => attack.radius = radius,
+            Area::Line { length, half_width } => {
+                attack.radius = half_width;
+                attack.line_length = length.max(1.0);
+            }
+        }
+        self.start_attack(attack, now_ms, false);
     }
 
     /// `C_SkillCast`
@@ -145,6 +181,8 @@ impl Room {
         let (dir_x, dir_y) = (radians.cos(), radians.sin());
         let tag = self.next_skill_tag;
         self.next_skill_tag = self.next_skill_tag.wrapping_add(1).max(1);
+        let team = self.members[index].team;
+        let zone = self.members[index].rift_gate.is_some() as u8;
         log!("방 {} 스킬: {} {} (피해 {:.1}, 마나 {:.0})", self.team_code, self.members[index].name, def.id, damage, self.members[index].mana);
 
         let hits = def.hits.max(1);
@@ -158,6 +196,9 @@ impl Room {
                         let r = (yaw + turn).to_radians();
                         self.skill_shots.push(SkillShot {
                             owner_id: player_id,
+                            owner_team: team,
+                            zone,
+                            hit_players: Vec::new(),
                             launch_ms: hit_ms + charge_ms + volley * def.interval_ms,
                             launched: false,
                             x,
@@ -188,9 +229,17 @@ impl Room {
                     Shape::Circle => Area::Circle { radius: def.radius },
                     _ => Area::Line { length: def.range, half_width: def.radius },
                 };
-                if let Some(monsters) = &mut self.monsters {
+                let heal = def.param("heal", 0.0);
+                if heal > 0.0 {
+                    self.heal_area(index, heal, def.radius, now_ms);
+                } else {
+                    if let Some(monsters) = &mut self.monsters {
+                        for k in 0..hits {
+                            monsters.queue_area(player_id, tag, area, x, y, yaw, damage, hit_ms + k * def.interval_ms, def.stagger_ms);
+                        }
+                    }
                     for k in 0..hits {
-                        monsters.queue_area(player_id, tag, area, x, y, yaw, damage, hit_ms + k * def.interval_ms, def.stagger_ms);
+                        self.player_area(player_id, team, tag, area, x, y, yaw, damage, hit_ms + k * def.interval_ms, now_ms);
                     }
                 }
             }
@@ -211,21 +260,55 @@ impl Room {
                     member.protected_until_ms = now_ms + immune_ms;
                 }
                 self.teleport(index, end, yaw, TeleportReason::SkillDash, now_ms);
+                let path = Area::Line { length: travel, half_width: def.radius };
                 if let Some(monsters) = &mut self.monsters {
-                    monsters.queue_area(player_id, tag, Area::Line { length: travel, half_width: def.radius }, x, y, yaw, damage, now_ms, def.stagger_ms);
+                    monsters.queue_area(player_id, tag, path, x, y, yaw, damage, now_ms, def.stagger_ms);
                 }
+                self.player_area(player_id, team, tag, path, x, y, yaw, damage, now_ms, now_ms);
             }
-            Shape::SelfOnly | Shape::Projectile => {}
+            Shape::SelfOnly => {
+                let shield = def.param("shield", 0.0);
+                let member = &mut self.members[index];
+                member.shield_hp = MAX_HP * shield;
+                member.shield_until_ms = now_ms + (def.param("shieldTime", 0.0) * 1000.0) as u32;
+            }
+            Shape::Projectile => {}
         }
         self.reply_skill(index, number, SkillCastResult::Ok, yaw, hit_ms, now_ms);
     }
 
+    /// 치유: 시전자와 범위 안 아군(연습 방은 모두) 체력 회복
+    fn heal_area(&mut self, index: usize, amount: f32, radius: f32, now_ms: u32) {
+        let (cx, cy, team, zone) = {
+            let m = &self.members[index];
+            (m.position.x, m.position.y, m.team, m.rift_gate.is_some())
+        };
+        for i in 0..self.members.len() {
+            let m = &mut self.members[i];
+            if m.dead || m.team != team || m.rift_gate.is_some() != zone || (m.position.x - cx).hypot(m.position.y - cy) > radius {
+                continue;
+            }
+            let before = m.hp;
+            m.hp = (m.hp + amount).min(MAX_HP);
+            let mut packet = make::<SHitResult>();
+            packet.attack_id = 0;
+            packet.target_id = m.player_id;
+            packet.result = HitResult::Healed.raw();
+            packet.damage = m.hp - before;
+            packet.hp_after = m.hp;
+            packet.hit_server_ms = now_ms;
+            log!("방 {} 치유: {} +{:.0} (HP {:.0})", self.team_code, m.name, m.hp - before, m.hp);
+            self.broadcast(buffer(&packet));
+        }
+    }
+
     /// 회피·사망: 아직 판정하지 않은 범위와 아직 쏘지 않은 투사체를 지운다
-    pub(super) fn cancel_skills(&mut self, player_id: u32, _now_ms: u32) {
+    pub(super) fn cancel_skills(&mut self, player_id: u32, now_ms: u32) {
         if let Some(monsters) = &mut self.monsters {
             monsters.cancel_pending(player_id);
         }
         self.skill_shots.retain(|s| s.owner_id != player_id || s.launched);
+        self.attacks.retain(|a| a.attacker_id != player_id || a.skill_tag == 0 || (a.hit_ms.wrapping_sub(now_ms) as i32) <= 0);
     }
 
     /// 틱마다: 투사체 진행 → 몬스터 명중·효과
@@ -233,6 +316,15 @@ impl Room {
         if self.skill_shots.is_empty() {
             return;
         }
+        // 플레이어 후보(살아 있음): id, 팀, 위치, 구역
+        let players: Vec<(u32, u8, f32, f32, u8)> = self
+            .members
+            .iter()
+            .filter(|m| !m.dead)
+            .map(|m| (m.player_id, m.team, m.position.x, m.position.y, m.rift_gate.is_some() as u8))
+            .collect();
+        let pvp = self.mode == RoomMode::Match;
+        let mut player_hits: Vec<ActiveAttack> = Vec::new();
         let Some(monsters) = &mut self.monsters else {
             self.skill_shots.clear();
             return;
@@ -305,11 +397,54 @@ impl Room {
                     ((m.x - cx).hypot(m.y - cy) <= reach).then_some((along, m.id, m.x, m.y))
                 })
                 .collect();
+            // 다른 팀 플레이어(매치): 몸 반경으로 닿는다. id는 u16 몬스터와 겹치지 않게 따로 표시
+            let mut people: Vec<(f32, u32, f32, f32)> = if pvp {
+                players
+                    .iter()
+                    .filter(|p| p.0 != shot.owner_id && p.1 != shot.owner_team && p.4 == shot.zone && !shot.hit_players.contains(&p.0))
+                    .filter_map(|&(id, _, px, py, _)| {
+                        let along = (((px - sx) * seg_x + (py - sy) * seg_y) / seg_len2).clamp(0.0, 1.0);
+                        let (cx, cy) = (sx + seg_x * along, sy + seg_y * along);
+                        ((px - cx).hypot(py - cy) <= shot.radius + BODY_RADIUS).then_some((along, id, px, py))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            people.sort_by(|a, b| a.0.total_cmp(&b.0));
             contacts.sort_by(|a, b| a.0.total_cmp(&b.0));
             shot.x = ex;
             shot.y = ey;
             shot.remaining -= length;
-            for (along, id, mx, my) in contacts {
+            // 몬스터와 사람을 가까운 순서로 섞는다(사람은 id를 u16 범위 밖 표시로 구분)
+            let mut ordered: Vec<(f32, Option<u16>, Option<u32>, f32, f32)> =
+                contacts.into_iter().map(|(a, id, x, y)| (a, Some(id), None, x, y)).chain(people.into_iter().map(|(a, id, x, y)| (a, None, Some(id), x, y))).collect();
+            ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (along, monster, person, mx, my) in ordered {
+                if let Some(target) = person {
+                    shot.hit_players.push(target);
+                    let at = Vec3 { x: mx, y: my, z: GROUND_Z };
+                    let origin = Vec3 { x: sx, y: sy, z: GROUND_Z };
+                    let mut attack = ActiveAttack::new(AttackKind::Slash, now_ms, origin, at, shot.radius + 60.0, shot.damage);
+                    attack.attacker_id = shot.owner_id;
+                    attack.attacker_team = shot.owner_team;
+                    attack.only_target_id = target;
+                    player_hits.push(attack);
+                    if shot.explode > 0.0 {
+                        let mut blast = ActiveAttack::new(AttackKind::Slash, now_ms, at, at, shot.explode, shot.damage);
+                        blast.attacker_id = shot.owner_id;
+                        blast.attacker_team = shot.owner_team;
+                        player_hits.push(blast);
+                    }
+                    shot.pierces -= 1;
+                    if shot.pierces <= 0 {
+                        shot.x = sx + seg_x * along;
+                        shot.y = sy + seg_y * along;
+                        return false;
+                    }
+                    continue;
+                }
+                let Some(id) = monster else { continue };
                 shot.hit.push(id);
                 monsters.damage(id, shot.owner_id, shot.damage, shot.dir_x, shot.dir_y, now_ms, &mut events);
                 if shot.knockback > 0.0 {
@@ -320,6 +455,13 @@ impl Room {
                 }
                 if shot.slow < 1.0 && shot.slow_ms > 0 {
                     monsters.slow(id, shot.slow, shot.slow_ms, now_ms);
+                }
+                if shot.explode > 0.0 && pvp {
+                    let at = Vec3 { x: mx, y: my, z: GROUND_Z };
+                    let mut blast = ActiveAttack::new(AttackKind::Slash, now_ms, at, at, shot.explode, shot.damage);
+                    blast.attacker_id = shot.owner_id;
+                    blast.attacker_team = shot.owner_team;
+                    player_hits.push(blast);
                 }
                 if shot.explode > 0.0 {
                     for other in monsters.monsters_in(Area::Circle { radius: shot.explode }, mx, my, 1.0, 0.0) {
@@ -339,6 +481,9 @@ impl Room {
             !(wall || shot.remaining <= 0.0)
         });
         self.skill_shots = shots;
+        for attack in player_hits {
+            self.start_attack(attack, now_ms, false);
+        }
         self.apply_monster_events(&events, now_ms);
         self.monster_events = events;
     }

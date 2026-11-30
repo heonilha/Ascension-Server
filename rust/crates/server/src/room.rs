@@ -263,6 +263,9 @@ struct Member {
     mana_ms: u32,
     skill_cooldowns: HashMap<u8, u32>,
     skill_action_until_ms: u32,
+    /// 보호막(스킬): 이 시각까지 받는 피해를 먼저 흡수
+    shield_hp: f32,
+    shield_until_ms: u32,
 }
 
 struct ActiveAttack {
@@ -284,6 +287,10 @@ struct ActiveAttack {
     monster_id: u16,
     /// 0이 아니면 이 플레이어만 판정한다(돌진 접촉)
     only_target_id: u32,
+    /// 0보다 크면 직선(스킬): origin에서 yaw 방향 이 길이, 반폭 radius
+    line_length: f32,
+    /// 스킬 시전 번호(0 = 스킬 아님). 회피로 취소할 때 쓴다
+    skill_tag: u32,
     /// 판정을 끝낸 플레이어
     resolved: Vec<u32>,
 }
@@ -304,6 +311,8 @@ impl ActiveAttack {
             half_angle: 0.0,
             monster_id: 0,
             only_target_id: 0,
+            line_length: 0.0,
+            skill_tag: 0,
             resolved: Vec::new(),
         }
     }
@@ -631,6 +640,8 @@ impl Room {
             mana_ms: now_ms,
             skill_cooldowns: HashMap::new(),
             skill_action_until_ms: 0,
+            shield_hp: 0.0,
+            shield_until_ms: 0,
         };
 
         self.goblin.dirty = true; // 황금 고블린 상태를 새로 온 사람에게도
@@ -1479,13 +1490,22 @@ impl Room {
         let position = position_at(member, attack.hit_ms + one_way_ms);
         let (dx, dy) = (position.x - attack.center.x, position.y - attack.center.y);
         let distance = dx.hypot(dy);
-        if distance > attack.radius + BODY_RADIUS {
+        if attack.line_length > 0.0 {
+            // 직선(스킬): 시작점에서 yaw 방향 [0, 길이], 옆으로 반폭 + 몸
+            let radians = attack.yaw.to_radians();
+            let (ox, oy) = (position.x - attack.origin.x, position.y - attack.origin.y);
+            let along = ox * radians.cos() + oy * radians.sin();
+            let side = (ox * radians.sin() - oy * radians.cos()).abs();
+            if !(0.0..=attack.line_length).contains(&along) || side > attack.radius + BODY_RADIUS {
+                return;
+            }
+        } else if distance > attack.radius + BODY_RADIUS {
             return;
         }
         if attack.hit_ms < member.protected_until_ms {
             return; // 부활 직후 보호
         }
-        if attack.half_angle > 0.0 && distance > 1.0 {
+        if attack.half_angle > 0.0 && attack.line_length <= 0.0 && distance > 1.0 {
             // 부채꼴: 공격 방향과 대상 방향 사이 각이 반각 안이어야 한다.
             let radians = attack.yaw * std::f32::consts::PI / 180.0;
             let dot = (dx * radians.cos() + dy * radians.sin()) / distance;
@@ -1521,8 +1541,16 @@ impl Room {
             );
         } else {
             result.result = HitResult::Hit.raw();
-            result.damage = attack.damage;
-            member.hp = (member.hp - attack.damage).max(0.0);
+            // 보호막(스킬)이 먼저 받는다(자기장 피해는 따로라 흡수하지 않는다)
+            let mut damage = attack.damage;
+            if member.shield_hp > 0.0 && attack.hit_ms < member.shield_until_ms {
+                let absorbed = member.shield_hp.min(damage);
+                member.shield_hp -= absorbed;
+                damage -= absorbed;
+                log!("방 {} 보호막: {} {:.0} 흡수(남음 {:.0})", team_code, member.name, absorbed, member.shield_hp);
+            }
+            result.damage = damage;
+            member.hp = (member.hp - damage).max(0.0);
             member.last_combat_ms = Some(attack.hit_ms);
             log!("방 {} 판정: 공격 {} → {} 피격 {:.0} (HP {:.0})", team_code, attack.attack_id, member.name, attack.damage, member.hp);
         }
@@ -2237,12 +2265,12 @@ mod tests {
 
     #[test]
     fn skill_rejects_busy_cooldown_mana_unlearned_and_unsupported() {
-        let (mut room, now) = skill_room(&[1, 10]);
+        let (mut room, now) = skill_room(&[1, 8]);
         assert!(cast(&mut room, 1, 0.0, now).is_some());
         assert!(cast(&mut room, 1, 0.0, now + 100).is_none(), "busy_during_action");
         assert!(cast(&mut room, 1, 0.0, now + 1500).is_none(), "cooldown_4s");
         assert!(cast(&mut room, 2, 0.0, now + 1500).is_none(), "unlearned");
-        assert!(cast(&mut room, 10, 0.0, now + 1500).is_none(), "shield_not_supported_yet");
+        assert!(cast(&mut room, 8, 0.0, now + 1500).is_none(), "buff_skill_not_supported_yet");
         room.members[0].mana = 5.0;
         room.members[0].mana_ms = now + 4200;
         assert!(cast(&mut room, 1, 0.0, now + 4200).is_none(), "no_mana");
@@ -2355,5 +2383,85 @@ mod tests {
         room.cancel_skills(1, now + 300);
         tick_monsters(&mut room, now + 1100);
         assert_eq!(hp(&room, line), 150.0, "dodge_cancels");
+    }
+
+    // ---- 스킬 판정 2단계: 다른 팀 플레이어·보호막·치유 ----
+
+    /// 1번(팀 1, 원점 −30m) + 2번(팀 2) + 3번(팀 1, 아군)
+    fn pvp_room(skills: &[u8]) -> (Room, u32) {
+        let (mut room, now) = skill_room(skills);
+        join(&mut room, 2, 2);
+        join(&mut room, 3, 1);
+        place(&mut room, 2, 150.0, -3000.0);
+        place(&mut room, 3, 3000.0, 3000.0);
+        (room, now)
+    }
+
+    fn player_hp(room: &Room, id: u32) -> f32 {
+        room.members[room.find(id).unwrap()].hp
+    }
+
+    #[test]
+    fn skills_hit_enemy_players_after_windup_but_not_allies() {
+        let (mut room, now) = pvp_room(&[4]);
+        place(&mut room, 3, 150.0, -2960.0); // 아군도 범위 안
+        cast(&mut room, 4, 0.0, now); // 빠른 베기: 준비 0초지만 매치는 0.35초 뒤
+        room.update_combat(now + 340);
+        assert_eq!(player_hp(&room, 2), 100.0, "pvp_waits_match_windup");
+        room.update_combat(now + 1000);
+        let per = skills_damage(4);
+        assert!((100.0 - player_hp(&room, 2) - per * 2.0).abs() < 0.1, "quick_two_hits_on_enemy: {}", player_hp(&room, 2));
+        assert_eq!(player_hp(&room, 3), 100.0, "ally_untouched");
+    }
+
+    #[test]
+    fn line_skill_and_projectile_hit_enemy_players() {
+        let (mut room, now) = pvp_room(&[3, 16]);
+        place(&mut room, 2, 700.0, -3000.0);
+        place(&mut room, 3, 400.0, -2780.0);
+        cast(&mut room, 3, 0.0, now); // 지진참 1초
+        room.update_combat(now + 1200);
+        assert!(player_hp(&room, 2) <= 0.0 || player_hp(&room, 2) < 100.0, "quake_line_hits_enemy");
+        // 속사: 화살이 날아가 닿은 적만
+        let (mut room, now) = pvp_room(&[16]);
+        place(&mut room, 2, 400.0, -3000.0);
+        cast(&mut room, 16, 0.0, now);
+        fly(&mut room, now, now + 500);
+        room.update_combat(now + 800);
+        assert!((100.0 - player_hp(&room, 2) - skills_damage(16)).abs() < 0.1, "arrow_hits_enemy_player: {}", player_hp(&room, 2));
+    }
+
+    #[test]
+    fn shield_absorbs_and_heal_restores_allies() {
+        let (mut room, now) = pvp_room(&[1]);
+        let enemy = room.find(2).unwrap();
+        room.members[enemy].loadout.slots[0] = Some(asc_game::loadout::LearnedSkill { number: 10, rank: 1, awakened: false });
+        let mut packet = make::<CSkillCast>();
+        packet.skill_number = 10;
+        room.skill_cast(2, &packet, now);
+        assert!((room.members[enemy].shield_hp - 20.0).abs() < 0.01, "shield_20");
+        cast(&mut room, 1, 0.0, now);
+        room.update_combat(now + 900);
+        assert!((player_hp(&room, 2) - (100.0 - (63.0 - 20.0))).abs() < 0.1, "shield_absorbs_20: {}", player_hp(&room, 2));
+        // 치유의 비: 4.5m 안 아군 +45, 최대 100
+        let (mut room, now) = pvp_room(&[24]);
+        place(&mut room, 3, 300.0, -3000.0);
+        let ally = room.find(3).unwrap();
+        room.members[ally].hp = 35.0;
+        room.members[0].hp = 90.0;
+        cast(&mut room, 24, 0.0, now);
+        assert_eq!(player_hp(&room, 3), 80.0, "heal_ally_45");
+        assert_eq!(player_hp(&room, 1), 100.0, "heal_self_capped");
+        assert_eq!(player_hp(&room, 2), 100.0, "enemy_not_healed");
+    }
+
+    #[test]
+    fn dodge_cancels_pending_player_skill_hits() {
+        let (mut room, now) = pvp_room(&[3]);
+        place(&mut room, 2, 700.0, -3000.0);
+        cast(&mut room, 3, 0.0, now);
+        room.cancel_skills(1, now + 300);
+        room.update_combat(now + 1500);
+        assert_eq!(player_hp(&room, 2), 100.0, "dodge_cancels_player_hit");
     }
 }

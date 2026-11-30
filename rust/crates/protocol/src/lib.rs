@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(not(target_endian = "little"))]
 compile_error!("프로토콜은 리틀 엔디언 전용이다.");
 
-pub const VERSION: u16 = 10;
+pub const VERSION: u16 = 11;
 pub const MAX_PACKET_SIZE: u16 = 4096;
 /// UTF-8, 널 문자 포함
 pub const NAME_LENGTH: usize = 32;
@@ -136,6 +136,8 @@ wire_enum! {
         Hit = 0,
         /// 회피 무적 구간 안에서 맞음 → 정확한 회피
         Dodged = 1,
+        /// 회복(치유의 비): damage = 회복량, hp_after = 새 체력
+        Healed = 2,
     }
 }
 
