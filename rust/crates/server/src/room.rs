@@ -97,6 +97,11 @@ const RESPAWN_CANDIDATES: usize = 24;
 /// 방의 명령 대기열 크기. 가득 차면 보내는 세션의 읽기가 멈춘다(입력을 쏟아붓는 클라이언트가 메모리를 늘리지 못한다).
 const COMMAND_QUEUE: usize = 1024;
 
+/// 몬스터 묶음에 넣는 거리(cm, 받는 사람 기준). 클라이언트는 120m(`MonsterViewRadius`) 안의 몬스터를 만들고
+/// 이미 있는 것은 135m까지 유지한다(목록에서 빠지면 지운다). 그보다 여유 있게 150m 안의 몬스터만 보낸다.
+/// 500m 필드의 캠프 몬스터 전부(최대 160마리)를 모두에게 20Hz로 보내던 것을 주변 것만 보내도록 줄인다.
+pub const MONSTER_VIEW_RADIUS: f32 = 15000.0;
+
 #[derive(Clone, Default)]
 pub struct RoomOptions {
     /// 연습 방에서 이 주기(ms)로 서버 내려찍기 시험 패턴을 낸다. 0이면 끈다(회피 판정을 정해진 박자로 시험하는 용도).
@@ -414,6 +419,12 @@ struct Room {
     monster_sim_sum_ms: f64,
     monster_sim_max_ms: f64,
     tick_cost_samples: u32,
+}
+
+/// 받는 사람(px, py)의 몬스터 묶음에 (x, y)의 몬스터를 넣는지.
+fn in_monster_view(px: f32, py: f32, x: f32, y: f32) -> bool {
+    let (dx, dy) = (x - px, y - py);
+    dx * dx + dy * dy <= MONSTER_VIEW_RADIUS * MONSTER_VIEW_RADIUS
 }
 
 fn mode_name(mode: RoomMode) -> &'static str {
@@ -1385,28 +1396,38 @@ impl Room {
         self.apply_monster_events(&events, now_ms);
         self.monster_events = events; // 할당한 버퍼를 다음 틱에 다시 쓴다
 
-        // 살아 있는 몬스터 전부를 보낸다. 0마리가 되면 빈 목록을 한 번 보내 클라이언트가 지우게 한다.
+        // 받는 사람마다 주변(MONSTER_VIEW_RADIUS) 몬스터만 보낸다. 목록에서 빠진 몬스터는 클라이언트가 지운다.
+        // 방의 몬스터가 0마리가 되면 빈 목록을 한 번 보내 클라이언트가 지우게 한다.
         let Some(monsters) = &self.monsters else { return };
         let monsters = monsters.monsters();
         if monsters.is_empty() && !self.sent_monsters {
             return;
         }
-        let entries: Vec<MonsterEntry> = monsters
+        self.sent_monsters = !monsters.is_empty();
+        let all: Vec<(f32, f32, MonsterEntry)> = monsters
             .iter()
-            .map(|monster| MonsterEntry {
-                id: monster.id,
-                kind: monster.kind,
-                state: monster.shown_state(now_ms).raw(),
-                x: monster.x.round() as i16,
-                y: monster.y.round() as i16,
-                yaw: ((monster.yaw / 360.0 * 256.0).round() as i32 & 0xFF) as u8,
-                hp: monster.hp.ceil() as u16,
+            .map(|monster| {
+                let entry = MonsterEntry {
+                    id: monster.id,
+                    kind: monster.kind,
+                    state: monster.shown_state(now_ms).raw(),
+                    x: monster.x.round() as i16,
+                    y: monster.y.round() as i16,
+                    yaw: ((monster.yaw / 360.0 * 256.0).round() as i32 & 0xFF) as u8,
+                    hp: monster.hp.ceil() as u16,
+                };
+                (monster.x, monster.y, entry)
             })
             .collect();
         let mut batch = make::<SMonsterBatch>();
         batch.server_tick = self.tick;
-        self.sent_monsters = !entries.is_empty();
-        self.broadcast(encode_with_entries(batch, &entries).into());
+        let mut entries: Vec<MonsterEntry> = Vec::with_capacity(all.len());
+        for member in &self.members {
+            entries.clear();
+            let (px, py) = (member.position.x, member.position.y);
+            entries.extend(all.iter().filter(|(x, y, _)| in_monster_view(px, py, *x, *y)).map(|(_, _, entry)| *entry));
+            member.session.send(encode_with_entries(batch, &entries).into());
+        }
     }
 
     fn apply_monster_events(&mut self, events: &MonsterEvents, now_ms: u32) {
@@ -2317,6 +2338,54 @@ mod tests {
 
     fn hp(room: &Room, id: u16) -> f32 {
         room.monsters.as_ref().unwrap().monster(id).map_or(0.0, |m| m.hp)
+    }
+
+    /// 받은 몬스터 묶음마다 들어 있던 몬스터 번호
+    fn monster_batches(receiver: &mut mpsc::Receiver<Buffer>) -> Vec<Vec<u16>> {
+        received::<SMonsterBatch>(receiver)
+            .into_iter()
+            .map(|(_, mut tail)| {
+                let mut ids = Vec::new();
+                while let Some((entry, rest)) = read::<MonsterEntry>(&tail) {
+                    ids.push(entry.id);
+                    tail = rest.to_vec();
+                }
+                ids
+            })
+            .collect()
+    }
+
+    #[test]
+    fn monster_batch_holds_only_monsters_near_each_player() {
+        let mut room = match_room();
+        room.options.match_monsters = true;
+        let mut field = MonsterField::new(room.options.map.clone(), 1, 0);
+        field.set_spawning(false);
+        room.monsters = Some(field);
+        let mut west = join(&mut room, 1, 1);
+        let mut east = join(&mut room, 2, 2);
+        place(&mut room, 1, -18000.0, 0.0);
+        place(&mut room, 2, 18000.0, 0.0);
+        let near_west = spawn(&mut room, 0, -17000.0, 0.0);
+        let edge_west = spawn(&mut room, 0, -18000.0, 14000.0); // 140m: 반경(150m) 안
+        let near_east = spawn(&mut room, 0, 17000.0, 0.0);
+        let middle = spawn(&mut room, 0, 0.0, 0.0); // 양쪽에서 180m: 아무도 받지 않는다
+        received_ids(&mut west);
+        received_ids(&mut east);
+
+        room.update_monsters(1000, 0.05);
+        let mut sorted = |mut ids: Vec<u16>| {
+            ids.sort();
+            ids
+        };
+        assert_eq!(monster_batches(&mut west).into_iter().map(&mut sorted).collect::<Vec<_>>(), vec![sorted(vec![near_west, edge_west])]);
+        assert_eq!(monster_batches(&mut east), vec![vec![near_east]]);
+        assert!(!monster_batches(&mut west).iter().flatten().any(|&id| id == middle));
+
+        // 몬스터가 하나도 보이지 않는 곳으로 가면 빈 묶음을 받는다(클라이언트가 남은 몬스터를 지운다)
+        place(&mut room, 2, 0.0, -24000.0);
+        room.update_monsters(1050, 0.05);
+        assert_eq!(monster_batches(&mut east), vec![Vec::<u16>::new()]);
     }
 
     fn spawn(room: &mut Room, kind: u8, x: f32, y: f32) -> u16 {
