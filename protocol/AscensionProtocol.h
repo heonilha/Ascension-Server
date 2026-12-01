@@ -15,7 +15,7 @@
 
 namespace asc::proto
 {
-    inline constexpr std::uint16_t kVersion = 12;
+    inline constexpr std::uint16_t kVersion = 13;
     inline constexpr std::uint16_t kMaxPacketSize = 4096;
     inline constexpr std::size_t kNameLength = 32;     // UTF-8, 널 문자 포함
     inline constexpr std::uint8_t kMaxPracticePlayers = 3; // 연습 방 최대 인원
@@ -69,6 +69,15 @@ namespace asc::proto
         C_SkillCast = 35,    // v10: 스킬 사용
         S_SkillCast = 36,    // v10: 스킬 사용 결과(방 전체)
         S_PlayerStatus = 37, // v12: 플레이어 상태이상(경직·속박·둔화·밀쳐내기)
+        C_TraitSelect = 38,  // v13: 특성(패시브) 고르기
+    };
+
+    // v13: 특성(패시브). 한 판에 하나. 처치하면 스택이 쌓이고 죽으면 절반을 잃는다.
+    enum class TraitKind : std::uint8_t
+    {
+        None = 0,
+        MonsterSlayer = 1, // 몬스터 처치마다 몬스터에게 주는 피해 +1%(최대 50스택)
+        HumanSlayer = 2,   // 플레이어 처치마다 플레이어에게 주는 피해 +2%(최대 10스택, 균열 안 처치 포함)
     };
 
     // v12: 플레이어 상태이상. 서버가 이동 입력을 제한하고, 클라이언트도 같은 제한으로 예측한다.
@@ -164,6 +173,8 @@ namespace asc::proto
         Player = 2,  // 플레이어 처치
         Rift = 3,    // 균열 승리·보스 처치 보상(경험치 + 스탯 포인트)
         Goblin = 4,  // 황금 고블린 처치 보상(골드, 경험치 없음)
+        Death = 5,   // v13: 죽어서 특성 스택 절반을 잃었다
+        Trait = 6,   // v13: 특성 고르기 결과(C_TraitSelect). 바뀌지 않았으면 거부된 것
     };
 
     // 황금 고블린 단계. S_GoblinState로 알린다.
@@ -550,6 +561,8 @@ namespace asc::proto
         ProgressReason reason;
         std::uint8_t levelsGained;   // 이번에 오른 레벨 수
         std::uint32_t gold;          // v9: 가진 골드(황금 고블린 보상). 한 판 동안 유지
+        TraitKind traitKind;         // v13: 고른 특성
+        std::uint8_t traitStacks;    // v13: 특성 스택
     };
 
     // 위치만 옮긴다(HP 그대로). 균열 입장·퇴장. 방 전체에 보낸다. 본인은 S_MoveAck의 새 상태로 재조정된다.
@@ -660,6 +673,14 @@ namespace asc::proto
         float x, y;                  // 밀쳐내기: 옮겨진 위치. 그 밖은 맞은 위치
     };
 
+    // v13: 특성 고르기. 매치 시작 전(대기·카운트다운)에는 바꿀 수 있고, 시작한 뒤에는 아직 안 고른 사람만 한 번 고른다.
+    // 연습 방은 언제나 바꿀 수 있다. 바꾸면 스택은 0. 결과는 S_PlayerProgress(reason Trait)로 방 전체에 알린다.
+    struct C_TraitSelect
+    {
+        PacketHeader header;
+        TraitKind traitKind;
+    };
+
     struct SkillSlot
     {
         std::uint8_t skillNumber; // 0 = 빈 칸
@@ -731,7 +752,7 @@ namespace asc::proto
     static_assert(sizeof(S_HitResult) == 31);
     static_assert(sizeof(S_MatchState) == 41);
     static_assert(sizeof(S_PlayerDied) == 17);
-    static_assert(sizeof(S_PlayerProgress) == 31);
+    static_assert(sizeof(S_PlayerProgress) == 33);
     static_assert(sizeof(S_Teleport) == 25);
     static_assert(sizeof(S_RiftState) == 75);
     static_assert(sizeof(C_SkillCommand) == 6);
@@ -743,6 +764,7 @@ namespace asc::proto
     static_assert(sizeof(C_SkillCast) == 17);
     static_assert(sizeof(S_SkillCast) == 38);
     static_assert(sizeof(S_PlayerStatus) == 25);
+    static_assert(sizeof(C_TraitSelect) == 5);
 
     // 패킷 타입 → PacketId
     template <class T> struct IdOf;
@@ -781,6 +803,7 @@ namespace asc::proto
     template <> struct IdOf<C_SkillCast> { static constexpr PacketId value = PacketId::C_SkillCast; };
     template <> struct IdOf<S_SkillCast> { static constexpr PacketId value = PacketId::S_SkillCast; };
     template <> struct IdOf<S_PlayerStatus> { static constexpr PacketId value = PacketId::S_PlayerStatus; };
+    template <> struct IdOf<C_TraitSelect> { static constexpr PacketId value = PacketId::C_TraitSelect; };
 
     // 헤더가 채워진 빈 패킷을 만든다. 예: auto p = Make<C_Login>();
     template <class T>

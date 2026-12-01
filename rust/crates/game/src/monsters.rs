@@ -23,6 +23,7 @@ use crate::rng::Rng;
 use crate::room_layout::{ARENA_HALF_DEPTH, ARENA_HALF_WIDTH, WORLD_HALF_DEPTH, WORLD_HALF_WIDTH};
 use asc_movement::{Vec2, GROUND_Z};
 use asc_protocol::{MonsterState, Vec3, MAX_MATCH_MONSTERS, MAX_MONSTERS};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// 몬스터 수치. 배열은 종류별 [검병, 폭주, 지휘관].
@@ -352,6 +353,8 @@ pub struct MonsterField {
     total_spawned: u32,
     total_killed: u32,
     spawning: bool,
+    /// 플레이어별 몬스터 피해 배율(특성 몬스터 학살자). 없으면 1
+    damage_scale: HashMap<u32, f32>,
 }
 
 impl MonsterField {
@@ -373,6 +376,16 @@ impl MonsterField {
             total_spawned: 0,
             total_killed: 0,
             spawning: true,
+            damage_scale: HashMap::new(),
+        }
+    }
+
+    /// 이 플레이어가 몬스터에게 주는 모든 피해에 곱한다(1이면 지운다)
+    pub fn set_damage_scale(&mut self, player_id: u32, scale: f32) {
+        if (scale - 1.0).abs() < 1e-6 {
+            self.damage_scale.remove(&player_id);
+        } else {
+            self.damage_scale.insert(player_id, scale);
         }
     }
 
@@ -675,6 +688,7 @@ impl MonsterField {
                 }
             }
         }
+        let damage = damage * self.damage_scale.get(&attacker_id).copied().unwrap_or(1.0);
         let monster = &mut self.monsters[index];
         monster.hp = (monster.hp - damage).max(0.0);
         events.hits.push(Hit { monster_id: monster.id, kind: monster.kind, attacker_id, damage, hp_after: monster.hp, x: monster.x, y: monster.y });

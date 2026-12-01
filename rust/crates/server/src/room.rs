@@ -19,6 +19,7 @@ mod loadout;
 mod rift;
 mod skills;
 mod status;
+mod traits;
 mod visibility;
 
 use asc_game::combat_rules::{allowed_rewind_ms, capacity_for, clamp_press_time, in_iframe, rules_for, COOLDOWN_SLACK_MS};
@@ -160,6 +161,10 @@ pub enum RoomCommand {
         player_id: u32,
         packet: CSkillCast,
     },
+    Trait {
+        player_id: u32,
+        packet: CTraitSelect,
+    },
 }
 
 /// 방에 명령을 보내는 손잡이.
@@ -281,6 +286,9 @@ struct Member {
     /// 마지막으로 경직된 시각과 그때의 다음 스킬 번호: 그 전에 시전해 아직 판정 전인 스킬은 끊긴다
     interrupt_ms: u32,
     interrupt_tag: u32,
+    /// 특성(v13, room/traits.rs): `TraitKind` 값과 스택. 한 판 동안 유지(죽으면 스택 절반)
+    trait_kind: u8,
+    trait_stacks: u8,
 }
 
 struct ActiveAttack {
@@ -439,6 +447,8 @@ fn progress_packet(member: &Member, gained_xp: u32, reason: ProgressReason, leve
     packet.reason = reason.raw();
     packet.levels_gained = levels_gained;
     packet.gold = member.gold;
+    packet.trait_kind = member.trait_kind;
+    packet.trait_stacks = member.trait_stacks;
     packet
 }
 
@@ -578,6 +588,7 @@ impl Room {
             RoomCommand::Stat { player_id, packet } => self.stat_command(player_id, &packet),
             RoomCommand::Interact { player_id, packet } => self.interact(player_id, &packet, server_time_ms()),
             RoomCommand::SkillCast { player_id, packet } => self.skill_cast(player_id, &packet, server_time_ms()),
+            RoomCommand::Trait { player_id, packet } => self.trait_select(player_id, &packet),
         }
     }
 
@@ -673,6 +684,8 @@ impl Room {
             super_armor_until_ms: 0,
             interrupt_ms: 0,
             interrupt_tag: 0,
+            trait_kind: TraitKind::None.raw(),
+            trait_stacks: 0,
         };
 
         self.goblin.dirty = true; // 황금 고블린 상태를 새로 온 사람에게도
@@ -741,6 +754,7 @@ impl Room {
             member.loadout = Loadout::default();
             member.last_combat_ms = None;
         }
+        self.reset_trait_stacks();
         for member in &self.members {
             self.broadcast(buffer(&progress_packet(member, 0, ProgressReason::None, 0)));
         }
@@ -753,6 +767,9 @@ impl Room {
         let Some(index) = self.find(player_id) else { return };
         let member = self.members.remove(index);
         log!("방 {} 퇴장: {}", self.team_code, member.name);
+        if let Some(monsters) = self.monsters.as_mut() {
+            monsters.set_damage_scale(player_id, 1.0);
+        }
 
         self.hidden_pairs.retain(|&(viewer, target)| viewer != player_id && target != player_id);
         let mut left = make::<SPlayerLeft>();
@@ -1271,6 +1288,7 @@ impl Room {
     /// 사망 처리(HP 0이 된 직후). 매치: 부활 시각을 정하거나 탈락시키고 알린 뒤 승패를 본다. 연습 방은 C_Respawn을 기다린다.
     /// `check`가 거짓이면 승패 확인을 부른 쪽이 한다(같은 틱에 여러 명이 죽을 때).
     fn on_death(&mut self, index: usize, cause: DeathCause, killer_id: u32, now_ms: u32, check: bool) {
+        self.lose_trait_stacks(index); // 특성: 죽으면 스택 절반
         if self.mode != RoomMode::Match {
             return;
         }
@@ -1463,6 +1481,7 @@ impl Room {
             self.mark_combat(hit.attacker_id, now_ms);
             if hit.hp_after <= 0.0 {
                 self.monster_attacks.remove(&hit.monster_id);
+                self.gain_trait_stack(hit.attacker_id, TraitKind::MonsterSlayer); // 몬스터 학살자
                 if self.goblin_killed(hit.monster_id, hit.attacker_id) {
                     continue; // 황금 고블린: 경험치 대신 잡은 팀에 골드
                 }
@@ -1533,7 +1552,7 @@ impl Room {
     }
 
     fn resolve(&mut self, attack: &ActiveAttack, index: usize, allowed_rewind_ms: u32) {
-        let taken = self.taken_scale(index, attack.hit_ms); // 거대화
+        let taken = self.taken_scale(index, attack.hit_ms) * self.player_damage_scale(attack.attacker_id); // 거대화, 공격자의 인간 학살자
         let rules = self.rules;
         let team_code = self.team_code;
         let member = &mut self.members[index];
@@ -1632,6 +1651,7 @@ impl Room {
             if cause == DeathCause::Player {
                 // 처치 경험치: 상대 레벨이 높을수록 많다
                 let victim_level = self.members[index].progress.level;
+                self.gain_trait_stack(killer, TraitKind::HumanSlayer); // 인간 학살자(균열 안 처치 포함)
                 if let Some(killer_index) = self.find(killer) {
                     let xp = progression::player_kill_xp(self.members[killer_index].progress.level, victim_level);
                     self.award_xp(killer, xp, ProgressReason::Player);
@@ -2667,5 +2687,85 @@ mod tests {
                 assert_eq!({ room.members[enemy].sim.x }, x, "sim_moved_with_position");
             }
         }
+    }
+
+    fn choose_trait(room: &mut Room, id: u32, kind: u8) -> u8 {
+        let mut packet = make::<CTraitSelect>();
+        packet.trait_kind = kind;
+        room.trait_select(id, &packet);
+        member(room, id).trait_kind
+    }
+
+    #[test]
+    fn trait_choice_locks_after_start_and_death_halves_stacks() {
+        let mut room = match_room();
+        let mut receiver = join(&mut room, 1, 1);
+        join(&mut room, 2, 2);
+        let (monster, human) = (TraitKind::MonsterSlayer.raw(), TraitKind::HumanSlayer.raw());
+        assert_eq!(choose_trait(&mut room, 1, monster), monster, "pick_before_start");
+        assert_eq!(choose_trait(&mut room, 1, human), human, "change_before_start");
+        assert_eq!(choose_trait(&mut room, 1, 9), human, "unknown_trait_rejected");
+        let progress = received::<SPlayerProgress>(&mut receiver);
+        let last = progress.last().unwrap().0;
+        assert_eq!(({ last.reason }, { last.trait_kind }), (ProgressReason::Trait.raw(), human), "result_broadcast");
+        room.members[0].trait_stacks = 4;
+        let now = start(&mut room, 1000);
+        assert_eq!(member(&room, 1).trait_stacks, 0, "new_match_clears_stacks");
+        assert_eq!(member(&room, 1).trait_kind, human, "new_match_keeps_choice");
+        assert_eq!(choose_trait(&mut room, 1, monster), human, "locked_after_start");
+        assert_eq!(choose_trait(&mut room, 2, monster), monster, "first_pick_after_start");
+        assert_eq!(choose_trait(&mut room, 2, human), monster, "only_once_after_start");
+        room.members[0].trait_stacks = 7;
+        kill(&mut room, 1, now + 10);
+        assert_eq!(member(&room, 1).trait_stacks, 3, "death_keeps_half_rounded_down");
+    }
+
+    #[test]
+    fn monster_slayer_stacks_on_kills_and_scales_all_monster_damage() {
+        let (mut room, now) = skill_room(&[1]);
+        choose_trait(&mut room, 1, TraitKind::MonsterSlayer.raw());
+        room.members[0].trait_stacks = 48;
+        room.sync_trait_scale(0);
+        let hit = |room: &mut Room, id: u16, damage: f32| {
+            let mut events = MonsterEvents::default();
+            room.monsters.as_mut().unwrap().damage(id, 1, damage, 1.0, 0.0, now, &mut events);
+            room.apply_monster_events(&events, now);
+        };
+        for _ in 0..3 {
+            let weak = spawn(&mut room, 0, 2000.0, -3000.0);
+            hit(&mut room, weak, 10_000.0);
+        }
+        assert_eq!(member(&room, 1).trait_stacks, 50, "kills_stack_up_to_max");
+        // 스킬 피해도 같은 배율(+50%)
+        let front = spawn(&mut room, 2, 150.0, -3000.0);
+        if let Some(m) = room.monsters.as_mut().unwrap().monster_mut(front) { m.hp = 1000.0; m.max_hp = 1000.0; }
+        cast(&mut room, 1, 0.0, now);
+        tick_monsters(&mut room, now + 600);
+        assert!((1000.0 - hp(&room, front) - 63.0 * 1.5).abs() < 0.1, "smash_with_50_stacks: {}", hp(&room, front));
+        // 다른 특성은 쌓이지 않는다
+        choose_trait(&mut room, 1, TraitKind::HumanSlayer.raw());
+        let weak = spawn(&mut room, 0, 2000.0, -3000.0);
+        hit(&mut room, weak, 10_000.0);
+        assert_eq!(member(&room, 1).trait_stacks, 0, "human_slayer_ignores_monster_kills");
+    }
+
+    #[test]
+    fn human_slayer_stacks_on_player_kills_and_scales_player_damage() {
+        let (mut room, now) = pvp_room(&[4]);
+        choose_trait(&mut room, 1, TraitKind::HumanSlayer.raw());
+        choose_trait(&mut room, 2, TraitKind::HumanSlayer.raw());
+        room.members[0].trait_stacks = 5;
+        room.members[1].trait_stacks = 3;
+        cast(&mut room, 4, 0.0, now);
+        room.update_combat(now + 1000);
+        let per = skills_damage(4);
+        assert!((100.0 - player_hp(&room, 2) - per * 2.0 * 1.1).abs() < 0.1, "plus_10_percent: {}", player_hp(&room, 2));
+        room.members[1].hp = 1.0;
+        room.members[0].skill_action_until_ms = 0;
+        assert!(cast(&mut room, 4, 0.0, now + 3000).is_some(), "second_cast");
+        room.update_combat(now + 4000);
+        assert!(member(&room, 2).dead, "victim_dead");
+        assert_eq!(member(&room, 1).trait_stacks, 6, "kill_adds_stack");
+        assert_eq!(member(&room, 2).trait_stacks, 1, "victim_loses_half");
     }
 }

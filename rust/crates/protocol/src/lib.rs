@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(not(target_endian = "little"))]
 compile_error!("프로토콜은 리틀 엔디언 전용이다.");
 
-pub const VERSION: u16 = 12;
+pub const VERSION: u16 = 13;
 pub const MAX_PACKET_SIZE: u16 = 4096;
 /// UTF-8, 널 문자 포함
 pub const NAME_LENGTH: usize = 32;
@@ -102,6 +102,18 @@ wire_enum! {
         CSkillCast = 35,
         SSkillCast = 36,
         SPlayerStatus = 37,
+        CTraitSelect = 38,
+    }
+}
+
+wire_enum! {
+    /// 특성(패시브, v13). 처치하면 스택이 쌓이고 죽으면 절반을 잃는다
+    TraitKind: u8 {
+        None = 0,
+        /// 몬스터 처치마다 몬스터에게 주는 피해 +1%(최대 50)
+        MonsterSlayer = 1,
+        /// 플레이어 처치마다 플레이어에게 주는 피해 +2%(최대 10)
+        HumanSlayer = 2,
     }
 }
 
@@ -219,6 +231,10 @@ wire_enum! {
         Rift = 3,
         /// 황금 고블린 처치 보상(골드)
         Goblin = 4,
+        /// 죽어서 특성 스택 절반을 잃었다(v13)
+        Death = 5,
+        /// 특성 고르기 결과(v13)
+        Trait = 6,
     }
 }
 
@@ -705,7 +721,7 @@ packet! {
 
 packet! {
     /// 레벨·경험치·포인트. 방 전체에 보낸다(경험치를 얻었을 때, 입장했을 때 방 안 모두의 값, 매치 시작·초기화 때).
-    SPlayerProgress [31] {
+    SPlayerProgress [33] {
         player_id: u32,
         level: u8,
         /// 지금 레벨 안에서 모은 경험치
@@ -723,6 +739,9 @@ packet! {
         levels_gained: u8,
         /// 가진 골드(황금 고블린 보상). 한 판 동안 유지
         gold: u32,
+        /// `TraitKind` 값(v13)
+        trait_kind: u8,
+        trait_stacks: u8,
     }
 }
 
@@ -839,6 +858,14 @@ packet! {
         hit_server_ms: u32,
         mana_after: f32,
         cooldown_end_server_ms: u32,
+    }
+}
+
+packet! {
+    /// 특성 고르기(v13). 결과는 `SPlayerProgress`(reason Trait)
+    CTraitSelect [5] {
+        /// `TraitKind` 값
+        trait_kind: u8,
     }
 }
 
@@ -1057,7 +1084,8 @@ mod tests {
     #[test]
     fn unknown_enum_values_are_rejected() {
         assert_eq!(PacketId::from_raw(7), None);
-        assert_eq!(PacketId::from_raw(38), None);
+        assert_eq!(PacketId::from_raw(39), None);
+        assert_eq!(TraitKind::from_raw(3), None);
         assert_eq!(SkillCastResult::from_raw(7), None);
         assert_eq!(StatusKind::from_raw(5), None);
         assert_eq!(StatusKind::from_raw(0), None);
