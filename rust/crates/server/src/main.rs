@@ -11,16 +11,23 @@
 //!   --practice-slam-ms: 연습 방에서 이 주기로 서버 내려찍기 시험 패턴을 낸다(회피 판정 시험용, 기본 끔)
 //!   --match-base-radius: 팀 기지 원의 반지름(cm, 기본 16000 = 맵의 기지 자리). 봇 시험이 두 팀을 가까이 세울 때만 쓴다
 //!   --map: 충돌 지형 파일. 기본값은 현재 폴더나 실행 파일 위쪽 폴더에서 찾는다. none이면 지형 검사를 끈다
+//!   --max-sessions: 전체 동시 접속 상한(기본 256, 0이면 제한 없음)
+//!   --max-sessions-per-ip: IP 하나의 동시 접속 상한(기본 16, 0이면 제한 없음). 루프백(같은 PC)은 보지 않는다
+//!   --max-rooms: 동시에 열 수 있는 방 수(기본 64, 0이면 제한 없음). 판 번호만 바꿔 방을 끝없이 만들지 못하게
+//!   --login-timeout-ms: 접속 뒤 이 시간 안에 로그인하지 않으면 끊는다(기본 10000)
+//!   --idle-timeout-ms: 로그인 뒤 이 시간 동안 패킷이 없으면 끊는다(기본 30000)
 //!   (예전 이름 --pve-monsters, --pve-slam-ms도 받는다)
 
 use asc_game::match_rules::MatchSchedule;
 use asc_game::CollisionMap;
 use asc_server::room::RoomOptions;
-use asc_server::room_manager::RoomManager;
+use asc_server::room_manager::{RoomManager, DEFAULT_MAX_ROOMS};
+use asc_server::server::ConnectionLimits;
 use asc_server::{clock, log, platform, server};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 fn main() -> ExitCode {
     platform::init();
@@ -46,6 +53,8 @@ fn run() -> ExitCode {
     let mut rift_time_scale: Option<f32> = None;
     let mut start_teams = options.schedule.start_teams;
     let mut map_path: Option<PathBuf> = Some(platform::find_data_file("data/CombatLab.txt"));
+    let mut limits = ConnectionLimits::default();
+    let mut max_rooms = DEFAULT_MAX_ROOMS;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     for [key, value] in args.as_chunks::<2>().0 {
@@ -62,6 +71,11 @@ fn run() -> ExitCode {
             "--match-xp-scale" => options.xp_scale = value.parse().unwrap_or(1.0),
             "--match-base-radius" => options.base_radius = value.parse().ok(),
             "--map" => map_path = (value != "none").then(|| PathBuf::from(value)),
+            "--max-sessions" => limits.max_sessions = value.parse().unwrap_or(limits.max_sessions),
+            "--max-sessions-per-ip" => limits.max_sessions_per_ip = value.parse().unwrap_or(limits.max_sessions_per_ip),
+            "--max-rooms" => max_rooms = value.parse().unwrap_or(max_rooms),
+            "--login-timeout-ms" => limits.login_timeout = value.parse().map(Duration::from_millis).unwrap_or(limits.login_timeout),
+            "--idle-timeout-ms" => limits.idle_timeout = value.parse().map(Duration::from_millis).unwrap_or(limits.idle_timeout),
             _ => {}
         }
     }
@@ -113,9 +127,17 @@ fn run() -> ExitCode {
             }
         };
         log!("Ascension 서버 시작(Rust): 포트 {}, 스레드 {}, 프로토콜 v{}", port, threads, asc_protocol::VERSION);
-        let rooms = Arc::new(RoomManager::new(options));
+        log!(
+            "접속 제한: 전체 {}명, IP별 {}명(루프백 제외), 방 {}개, 로그인 기한 {}ms, 무응답 {}ms (0 = 제한 없음)",
+            limits.max_sessions,
+            limits.max_sessions_per_ip,
+            max_rooms,
+            limits.login_timeout.as_millis(),
+            limits.idle_timeout.as_millis()
+        );
+        let rooms = Arc::new(RoomManager::with_max_rooms(options, max_rooms));
         tokio::select! {
-            _ = server::serve(listener, rooms) => {}
+            _ = server::serve_with(listener, rooms, limits) => {}
             _ = tokio::signal::ctrl_c() => log!("종료 신호 수신"),
         }
         ExitCode::SUCCESS

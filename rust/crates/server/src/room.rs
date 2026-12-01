@@ -35,6 +35,7 @@ use asc_movement::{World, GROUND_Z, RADIUS, TICK_RATE};
 use asc_protocol::*;
 use bytemuck::Zeroable;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -170,25 +171,65 @@ pub enum RoomCommand {
         player_id: u32,
         packet: CTraitSelect,
     },
+    /// 시험용: 방 태스크를 패닉시킨다(패닉한 방의 정리를 시험한다)
+    #[cfg(test)]
+    Panic,
 }
 
 /// 방에 명령을 보내는 손잡이.
 #[derive(Clone)]
 pub struct RoomHandle {
     commands: mpsc::Sender<RoomCommand>,
+    /// 방마다 다른 번호. 같은 (모드, 판 번호)에 방이 다시 만들어져도 옛 방과 구분한다(`RoomManager::release`).
+    serial: u64,
 }
 
+static NEXT_ROOM_SERIAL: AtomicU64 = AtomicU64::new(1);
+
 impl RoomHandle {
-    pub async fn send(&self, command: RoomCommand) {
-        let _ = self.commands.send(command).await;
+    /// 명령을 보낸다. 방 태스크가 끝나 있으면(패닉) false.
+    ///
+    /// 방 태스크는 손잡이가 모두 사라져야 정상 종료하므로, 손잡이를 가진 쪽에서 보내기가 실패하면 패닉으로 죽은 것이다.
+    pub async fn send(&self, command: RoomCommand) -> bool {
+        self.commands.send(command).await.is_ok()
+    }
+
+    /// 방 태스크가 끝났는지(패닉).
+    pub fn is_closed(&self) -> bool {
+        self.commands.is_closed()
+    }
+
+    /// 방 태스크가 끝날 때까지 기다린다. 세션이 죽은 방에 남아 있지 않고 바로 끊기 위해 쓴다.
+    pub async fn closed(&self) {
+        self.commands.closed().await
+    }
+
+    pub fn serial(&self) -> u64 {
+        self.serial
     }
 }
 
 /// 방 태스크를 띄운다. tokio 런타임 안에서 불러야 한다.
+///
+/// 방 태스크가 패닉하면 명령 수신기가 버려진다: 그 방의 세션은 `RoomHandle::closed`로 알아채 연결을 끊고,
+/// `RoomManager`는 다음 입장 때 새 방을 만든다. 여기서는 패닉 내용을 서버 로그에 남긴다.
 pub fn spawn(mode: RoomMode, team_code: u32, options: RoomOptions) -> RoomHandle {
     let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
-    tokio::spawn(Room::new(mode, team_code, options).run(receiver));
-    RoomHandle { commands }
+    let task = tokio::spawn(Room::new(mode, team_code, options).run(receiver));
+    tokio::spawn(async move {
+        if let Err(error) = task.await {
+            if error.is_panic() {
+                let payload = error.into_panic();
+                let message = payload
+                    .downcast_ref::<&str>()
+                    .map(|text| text.to_string())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "알 수 없는 패닉".into());
+                log!("방 {} ({}) 태스크 패닉: {} → 방을 닫고 접속자를 끊음", team_code, mode_name(mode), message);
+            }
+        }
+    });
+    RoomHandle { commands, serial: NEXT_ROOM_SERIAL.fetch_add(1, Ordering::Relaxed) }
 }
 
 #[derive(Clone, Copy)]
@@ -600,6 +641,8 @@ impl Room {
             RoomCommand::Interact { player_id, packet } => self.interact(player_id, &packet, server_time_ms()),
             RoomCommand::SkillCast { player_id, packet } => self.skill_cast(player_id, &packet, server_time_ms()),
             RoomCommand::Trait { player_id, packet } => self.trait_select(player_id, &packet),
+            #[cfg(test)]
+            RoomCommand::Panic => panic!("시험용 패닉"),
         }
     }
 

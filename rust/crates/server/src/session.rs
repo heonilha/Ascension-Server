@@ -3,15 +3,19 @@
 //! - 읽기 태스크: 패킷을 읽고 해석해서 방에 명령으로 보낸다. 로그인·방 정보는 이 태스크만 가진다.
 //! - 쓰기 태스크: 송신 대기열(`SessionHandle::send`)에 쌓인 버퍼를 소켓에 쓴다.
 //! - `SessionHandle`은 아무 태스크에서나 쓸 수 있다(방 태스크가 브로드캐스트할 때 등). 기다리지 않는다.
+//! - 접속 뒤 `login_timeout` 안에 로그인하지 않거나, 로그인 뒤 `idle_timeout` 동안 패킷이 없으면 끊는다.
+//! - 들어간 방의 태스크가 끝나면(패닉) 바로 끊는다. 클라이언트는 다시 접속하면 새 방에 들어간다.
 
 use crate::clock::server_time_ms;
 use crate::log;
 use crate::room::{RoomCommand, RoomHandle};
 use crate::room_manager::RoomManager;
+use crate::server::ConnectionLimits;
 use asc_protocol::*;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
@@ -77,7 +81,7 @@ struct Session {
 }
 
 /// 연결 하나를 끝날 때까지 처리한다.
-pub async fn run(socket: TcpStream, remote: SocketAddr, rooms: Arc<RoomManager>, id: u32) {
+pub async fn run(socket: TcpStream, remote: SocketAddr, rooms: Arc<RoomManager>, id: u32, limits: ConnectionLimits) {
     log!("세션 {} 접속: {}:{}", id, remote.ip(), remote.port());
     let (mut reader, writer) = socket.into_split();
     let (handle, queue, mut closed) = SessionHandle::detached(id, MAX_QUEUED_BUFFERS);
@@ -85,7 +89,7 @@ pub async fn run(socket: TcpStream, remote: SocketAddr, rooms: Arc<RoomManager>,
 
     let mut session = Session { handle: handle.clone(), rooms, room: None, name: String::new(), logged_in: false };
     tokio::select! {
-        _ = session.read_loop(&mut reader) => {}
+        _ = session.read_loop(&mut reader, limits) => {}
         _ = until_closed(&mut closed) => {}
     }
     session.leave_room().await;
@@ -97,6 +101,45 @@ pub async fn run(socket: TcpStream, remote: SocketAddr, rooms: Arc<RoomManager>,
 /// 끊으라는 신호가 올 때까지 기다린다.
 async fn until_closed(closed: &mut watch::Receiver<bool>) {
     let _ = closed.wait_for(|closed| *closed).await;
+}
+
+/// 들어간 방의 태스크가 끝날 때까지 기다린다. 방에 없으면 끝나지 않는다.
+async fn room_closed(room: Option<&RoomHandle>) {
+    match room {
+        Some(room) => room.closed().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// `deadline`까지 `future`를 기다린다. 기한이 없으면 끝날 때까지.
+async fn read_until<F: std::future::Future>(deadline: Option<Instant>, future: F) -> Result<F::Output, tokio::time::error::Elapsed> {
+    match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline.into(), future).await,
+        None => Ok(future.await),
+    }
+}
+
+/// 패킷 하나(헤더 + 몸체)를 `bytes`에 읽는다. 패킷 번호를 돌려준다. 끊겼거나 크기가 잘못됐으면 `None`(로그를 남긴다).
+async fn read_packet(reader: &mut OwnedReadHalf, bytes: &mut Vec<u8>, id: u32) -> Option<u16> {
+    const HEADER: usize = std::mem::size_of::<PacketHeader>();
+    // 1) 헤더 4바이트를 읽고 2) 남은 몸체를 size만큼 읽는다.
+    bytes.resize(HEADER, 0);
+    if let Err(error) = reader.read_exact(bytes).await {
+        log_read_error(id, &error);
+        return None;
+    }
+    let size = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
+    let packet_id = u16::from_le_bytes([bytes[2], bytes[3]]);
+    if !(HEADER..=MAX_PACKET_SIZE as usize).contains(&size) {
+        log!("세션 {id} 잘못된 패킷 크기 {size}");
+        return None;
+    }
+    bytes.resize(size, 0);
+    if let Err(error) = reader.read_exact(&mut bytes[HEADER..]).await {
+        log_read_error(id, &error);
+        return None;
+    }
+    Some(packet_id)
 }
 
 async fn write_loop(mut writer: OwnedWriteHalf, mut queue: mpsc::Receiver<Buffer>, mut closed: watch::Receiver<bool>, handle: SessionHandle) {
@@ -116,31 +159,39 @@ async fn write_loop(mut writer: OwnedWriteHalf, mut queue: mpsc::Receiver<Buffer
 }
 
 impl Session {
-    async fn read_loop(&mut self, reader: &mut OwnedReadHalf) {
-        const HEADER: usize = std::mem::size_of::<PacketHeader>();
+    async fn read_loop(&mut self, reader: &mut OwnedReadHalf, limits: ConnectionLimits) {
         let id = self.handle.id();
-        let mut bytes = vec![0u8; HEADER];
+        let connected = Instant::now();
+        let mut bytes = Vec::with_capacity(MAX_PACKET_SIZE as usize);
         loop {
-            // 1) 헤더 4바이트를 읽고 2) 남은 몸체를 size만큼 읽는다.
-            bytes.truncate(HEADER);
-            if let Err(error) = reader.read_exact(&mut bytes).await {
-                log_read_error(id, &error);
-                return;
-            }
-            let size = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
-            let packet_id = u16::from_le_bytes([bytes[2], bytes[3]]);
-            if !(HEADER..=MAX_PACKET_SIZE as usize).contains(&size) {
-                log!("세션 {id} 잘못된 패킷 크기 {size}");
-                return;
-            }
-            bytes.resize(size, 0);
-            if let Err(error) = reader.read_exact(&mut bytes[HEADER..]).await {
-                log_read_error(id, &error);
-                return;
-            }
+            // 로그인 전에는 접속 시각부터, 로그인 뒤에는 마지막 패킷부터 잰다. 패킷 하나가 다 올 때까지를 기한으로 본다.
+            let (deadline, waited) = if self.logged_in {
+                (Instant::now() + limits.idle_timeout, limits.idle_timeout)
+            } else {
+                (connected + limits.login_timeout, limits.login_timeout)
+            };
+            let room = self.room.as_ref().map(|(room, ..)| room);
+            // 기한 0은 제한 없음
+            let deadline = if waited.is_zero() { None } else { Some(deadline) };
+            let read = tokio::select! {
+                read = read_until(deadline, read_packet(reader, &mut bytes, id)) => read,
+                _ = room_closed(room) => {
+                    log!("세션 {id}: 방이 끝나 연결 종료");
+                    return;
+                }
+            };
+            let packet_id = match read {
+                Ok(Some(packet_id)) => packet_id,
+                Ok(None) => return,
+                Err(_) => {
+                    let what = if self.logged_in { "패킷 없음" } else { "로그인 없음" };
+                    log!("세션 {id} {what} {}초 → 연결 종료", waited.as_secs());
+                    return;
+                }
+            };
             if !self.dispatch(packet_id, &bytes).await {
                 // 알 수 없는 패킷이거나 크기가 맞지 않는다: 프로토콜 버전이 다른 클라이언트일 가능성이 높다.
-                log!("세션 {id} 잘못된 패킷 id={packet_id} size={size} → 연결 종료");
+                log!("세션 {id} 잘못된 패킷 id={packet_id} size={} → 연결 종료", bytes.len());
                 return;
             }
         }
@@ -223,9 +274,12 @@ impl Session {
     }
 
     /// 방에 들어가 있으면 명령을 보낸다. 방의 대기열이 가득 차 있으면 빌 때까지 이 세션의 읽기가 멈춘다.
+    /// 방 태스크가 끝나 있으면(패닉) 연결을 끊는다.
     async fn to_room(&self, command: RoomCommand) {
         if let Some((room, _, _, _)) = &self.room {
-            room.send(command).await;
+            if !room.send(command).await {
+                self.handle.close();
+            }
         }
     }
 
@@ -280,14 +334,16 @@ impl Session {
             Err(result) => return reject(result),
         };
         // 성공 응답(S_EnterRoom)은 방 태스크에서 보낸다
-        room.send(RoomCommand::Enter { session: self.handle.clone(), name: self.name.clone(), team }).await;
+        if !room.send(RoomCommand::Enter { session: self.handle.clone(), name: self.name.clone(), team }).await {
+            self.handle.close(); // 방 태스크가 막 끝났다
+        }
         self.room = Some((room, mode, team_code, team));
     }
 
     async fn leave_room(&mut self) {
         if let Some((room, mode, team_code, team)) = self.room.take() {
             room.send(RoomCommand::Leave { player_id: self.handle.id() }).await;
-            self.rooms.release(mode, team_code, team);
+            self.rooms.release(mode, team_code, team, room.serial());
         }
     }
 }
