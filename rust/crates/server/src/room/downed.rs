@@ -158,7 +158,7 @@ impl Room {
     }
 
     /// 팀에 서 있는 사람이 없으면 기절한 팀원도 모두 죽는다
-    fn check_team_wipe(&mut self, team: u8, now_ms: u32, check: bool) {
+    pub(super) fn check_team_wipe(&mut self, team: u8, now_ms: u32, check: bool) {
         if team == 0 || self.members.iter().any(|m| m.team == team && m.up()) {
             return;
         }

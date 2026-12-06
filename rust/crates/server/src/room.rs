@@ -837,6 +837,9 @@ impl Room {
         let member = self.members.remove(index);
         log!("방 {} 퇴장: {}", self.team_code, member.name);
         self.cancel_revives_by(player_id, server_time_ms());
+        if self.mode == RoomMode::Match {
+            self.check_team_wipe(member.team, server_time_ms(), false); // 마지막으로 서 있던 팀원이 나가면 기절한 팀원도 죽는다
+        }
         if let Some(monsters) = self.monsters.as_mut() {
             monsters.set_damage_scale(player_id, 1.0);
         }
@@ -2271,6 +2274,11 @@ mod tests {
         down(&mut room, 1, 3, t0);
         assert!(down(&mut room, 2, 3, t0 + 50), "no_one_left_to_revive_so_dies");
         assert!(member(&room, 1).dead && member(&room, 2).dead && member(&room, 1).downed.is_none(), "team_wiped");
+        // 마지막으로 서 있던 팀원이 나가도 전멸
+        let (mut room, t0) = downed_room();
+        down(&mut room, 1, 3, t0);
+        room.leave(2);
+        assert!(member(&room, 1).dead, "leaver_wipes_downed_teammate");
         // 기절 시간은 자기장 밖이면 2배로 준다
         let (mut room, t0) = downed_room();
         down(&mut room, 1, 3, t0);
