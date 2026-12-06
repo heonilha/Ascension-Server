@@ -28,6 +28,7 @@
 //   --monsters: 몬스터가 생기고(10마리 이상, 48마리 이하), 장애물에 파고들지 않고, 공격을 예고하는지 확인한다.
 //   --expect-cap: 아무도 잡지 않을 때 정확히 48마리까지 차는지 확인한다(35초 이상 돌릴 것).
 //   --hunt: 제자리에서 가장 가까운 몬스터에게 검기를 쏜다. 명중·처치·넉백·경직을 확인한다. 죽으면 부활한다.
+//   --hold-on-down: (--dodge-test --mode match와 함께) 처음 본 상대만 노리고, 누가 기절하면 공격을 멈춘다. 언리얼 클라이언트 살리기 시험용
 //   --wave-cheat: 충전하지 않고 완충 검기만 연달아 보낸다. 서버가 처음 한 번 말고는 거부해야 한다.
 #include "AscensionProtocol.h"
 #include "AscensionMovement.h"
@@ -86,6 +87,7 @@ namespace
         const move::World* world = nullptr; // 이동 예측용 지형(서버와 같은 파일)
         int latencyMs = 0;
         bool dodgeTest = false;
+        bool holdOnDown = false; // --hold-on-down: 매치 공격 봇이 처음 본 상대만 노리고, 누가 기절하면(S_DownedState) 공격을 멈춘다(클라이언트 살리기 시험)
         bool dodgeCheat = false;
         std::uint32_t rttLie = 0;
     };
@@ -537,7 +539,8 @@ namespace
                     {
                         stats_.movedOthers.insert(entry.playerId);
                         // 풀숲에 숨은 사람은 위치가 오지 않는다(마지막으로 본 자리를 계속 노린다)
-                        if (entry.state != MoveState::Hidden) target_ = entry.position;
+                        if (options_.holdOnDown && targetId_ == 0) targetId_ = entry.playerId;
+                        if (entry.state != MoveState::Hidden && (!options_.holdOnDown || entry.playerId == targetId_)) target_ = entry.position;
                     }
                 }
                 break;
@@ -547,6 +550,13 @@ namespace
                 if (const auto joined = net::Read<S_PlayerJoined>(bytes)) target_ = joined->player.position;
                 break;
             case PacketId::S_PlayerLeft: ++stats_.left; break;
+            case PacketId::S_DownedState:
+                if (const auto downed = net::Read<S_DownedState>(bytes); downed && downed->phase != DownedPhase::Up && !sawDowned_)
+                {
+                    sawDowned_ = true;
+                    std::println("bot-{} 기절 확인: 플레이어 {}", index_, std::uint32_t{ downed->playerId });
+                }
+                break;
             case PacketId::S_MoveAck:
                 if (const auto ack = net::Read<S_MoveAck>(bytes)) OnMoveAck(*ack);
                 break;
@@ -846,7 +856,7 @@ namespace
                 }
 
                 // 매치 공격 봇: 상대를 향해 1.6초마다 근접 공격(회피 재사용 대기 1초보다 길게)
-                if (IsAttacker() && target_ && steady_clock::now() >= nextAttack)
+                if (IsAttacker() && target_ && steady_clock::now() >= nextAttack && !(options_.holdOnDown && sawDowned_))
                 {
                     nextAttack += milliseconds(1600);
                     auto attack = Make<C_Attack>();
@@ -895,6 +905,8 @@ namespace
         std::vector<KnockCheck> knockChecks_;
         float lastWaveDirX_ = 1.f, lastWaveDirY_ = 0.f;
         std::optional<Vec3> target_; // 같은 방 다른 플레이어의 마지막 위치(매치 공격 봇이 노린다)
+        std::uint32_t targetId_ = 0; // --hold-on-down: 노리는 상대
+        bool sawDowned_ = false;     // --hold-on-down: 누가 기절했다
         ModeRules rules_{};
         std::int64_t serverOffsetMs_ = 0; // 서버 시각 - 내 시각
         std::uint32_t bestRttMs_ = UINT32_MAX;
@@ -935,6 +947,7 @@ int main(int argc, char** argv)
         if (key == "--wave-cheat") { options.hunt = options.waveCheat = true; continue; }
         if (key == "--burst") { options.burst = true; continue; }
         if (key == "--dodge-test") { options.dodgeTest = true; continue; }
+        if (key == "--hold-on-down") { options.holdOnDown = true; continue; }
         if (key == "--dodge-cheat") { options.dodgeCheat = true; continue; }
         if (key == "--host") options.host = value;
         else if (key == "--map") mapPath = value;
