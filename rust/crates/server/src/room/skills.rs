@@ -57,6 +57,8 @@ pub(super) struct SkillShot {
     explode: f32,
     /// 다른 팀 플레이어에게 거는 상태이상
     effects: Effects,
+    /// 마법 피해(지능 계열 스킬): 몬스터 약점에만 쓴다
+    magic: bool,
 }
 
 /// 활 기본 공격(v16, 클라이언트 `HeroBow`와 맞춤): 당기기 0.55초에 가득, 0.25초 미만이면 쏘지 않음, 쏜 뒤 0.25초 지나야 다시 당김
@@ -131,6 +133,7 @@ impl Room {
             slow: 1.0,
             slow_ms: 0,
             explode: 0.0,
+            magic: false,
         });
         // 다른 사람 화면에 화살을 그리도록 알린다(radius = 속도, half_angle = 사거리)
         let mut start = make::<SAttackStart>();
@@ -307,6 +310,7 @@ impl Room {
                             slow: def.param("slow", 1.0),
                             slow_ms: (def.param("slowTime", 0.0) * 1000.0) as u32,
                             explode: def.param("explode", 0.0),
+                            magic: def.stat == skills::STAT_INT,
                         });
                     }
                 }
@@ -323,7 +327,7 @@ impl Room {
                 } else {
                     if let Some(monsters) = &mut self.monsters {
                         for k in 0..hits {
-                            monsters.queue_area(player_id, tag, area, x, y, yaw, damage, hit_ms + k * def.interval_ms, def.stagger_ms);
+                            monsters.queue_area_typed(player_id, tag, area, x, y, yaw, damage, def.stat == skills::STAT_INT, hit_ms + k * def.interval_ms, def.stagger_ms);
                         }
                     }
                     for k in 0..hits {
@@ -350,7 +354,7 @@ impl Room {
                 self.teleport(index, end, yaw, TeleportReason::SkillDash, now_ms);
                 let path = Area::Line { length: travel, half_width: def.radius };
                 if let Some(monsters) = &mut self.monsters {
-                    monsters.queue_area(player_id, tag, path, x, y, yaw, damage, now_ms, def.stagger_ms);
+                    monsters.queue_area_typed(player_id, tag, path, x, y, yaw, damage, def.stat == skills::STAT_INT, now_ms, def.stagger_ms);
                 }
                 self.player_area(player_id, team, tag, path, x, y, yaw, damage, now_ms, now_ms, Effects::of(def));
             }
@@ -545,7 +549,7 @@ impl Room {
                 }
                 let Some(id) = monster else { continue };
                 shot.hit.push(id);
-                monsters.damage(id, shot.owner_id, shot.damage, shot.dir_x, shot.dir_y, now_ms, &mut events);
+                monsters.damage_typed(id, shot.owner_id, shot.damage, shot.magic, shot.dir_x, shot.dir_y, now_ms, &mut events);
                 if shot.knockback > 0.0 {
                     monsters.push(id, shot.dir_x, shot.dir_y, shot.knockback);
                 }
@@ -566,7 +570,7 @@ impl Room {
                     for other in monsters.monsters_in(Area::Circle { radius: shot.explode }, mx, my, 1.0, 0.0) {
                         if other != id {
                             let (px, py) = monsters.monster(other).map_or((1.0, 0.0), |m| (m.x - mx, m.y - my));
-                            monsters.damage(other, shot.owner_id, shot.damage, px, py, now_ms, &mut events);
+                            monsters.damage_typed(other, shot.owner_id, shot.damage, shot.magic, px, py, now_ms, &mut events);
                         }
                     }
                 }

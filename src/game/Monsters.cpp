@@ -326,6 +326,8 @@ namespace asc::game
         const auto it = std::ranges::find(monsters_, monsterId, &Monster::id);
         if (it == monsters_.end()) return false;
         Monster& monster = *it;
+        // 약점(T7, Rust weakness_scale과 같다): 정령(종류 1) = 물리 약점 1.5배. C++ 원본의 피해는 모두 물리(기본 공격·검기)
+        if (monster.kind == 1) damage *= 1.5f;
         monster.hp = std::max(0.f, monster.hp - damage);
         events.hits.push_back({monster.id, attackerId, damage, monster.hp, monster.x, monster.y});
 

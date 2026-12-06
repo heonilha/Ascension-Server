@@ -265,6 +265,17 @@ struct Slash {
     damage: f32,
     hit_ms: u32,
     stagger_ms: u32,
+    /// 마법 피해(지능 계열 스킬). 몬스터 약점에만 쓴다
+    magic: bool,
+}
+
+/// 몬스터 약점(기획 12.05 D-15, T7): 정령(폭주 망령, 종류 1) = 물리 약점, 골렘 정예(지휘관, 종류 2) = 마법 약점. 약점이면 1.5배
+pub const WEAKNESS_SCALE: f32 = 1.5;
+pub fn weakness_scale(kind: u8, magic: bool) -> f32 {
+    match (kind, magic) {
+        (1, false) | (2, true) => WEAKNESS_SCALE,
+        _ => 1.0,
+    }
 }
 
 struct Wave {
@@ -671,6 +682,12 @@ impl MonsterField {
     /// 몬스터 하나에 피해. 없는 id면 false.
     #[allow(clippy::too_many_arguments)]
     pub fn damage(&mut self, monster_id: u16, attacker_id: u32, damage: f32, push_x: f32, push_y: f32, now_ms: u32, events: &mut MonsterEvents) -> bool {
+        self.damage_typed(monster_id, attacker_id, damage, false, push_x, push_y, now_ms, events)
+    }
+
+    /// 물리/마법을 구분한 피해(약점 1.5배)
+    #[allow(clippy::too_many_arguments)]
+    pub fn damage_typed(&mut self, monster_id: u16, attacker_id: u32, damage: f32, magic: bool, push_x: f32, push_y: f32, now_ms: u32, events: &mut MonsterEvents) -> bool {
         let Some(index) = self.monsters.iter().position(|m| m.id == monster_id) else {
             return false;
         };
@@ -688,7 +705,7 @@ impl MonsterField {
                 }
             }
         }
-        let damage = damage * self.damage_scale.get(&attacker_id).copied().unwrap_or(1.0);
+        let damage = damage * self.damage_scale.get(&attacker_id).copied().unwrap_or(1.0) * weakness_scale(self.monsters[index].kind, magic);
         let monster = &mut self.monsters[index];
         monster.hp = (monster.hp - damage).max(0.0);
         events.hits.push(Hit { monster_id: monster.id, kind: monster.kind, attacker_id, damage, hp_after: monster.hp, x: monster.x, y: monster.y });
@@ -780,8 +797,14 @@ impl MonsterField {
     /// 범위 판정을 예약한다(스킬). `tag`가 0이 아니면 `cancel_pending`으로 취소할 수 있다.
     #[allow(clippy::too_many_arguments)]
     pub fn queue_area(&mut self, owner_id: u32, tag: u32, area: Area, x: f32, y: f32, yaw_degrees: f32, damage: f32, hit_ms: u32, stagger_ms: u32) {
+        self.queue_area_typed(owner_id, tag, area, x, y, yaw_degrees, damage, false, hit_ms, stagger_ms);
+    }
+
+    /// 물리/마법을 구분한 범위 판정 예약
+    #[allow(clippy::too_many_arguments)]
+    pub fn queue_area_typed(&mut self, owner_id: u32, tag: u32, area: Area, x: f32, y: f32, yaw_degrees: f32, damage: f32, magic: bool, hit_ms: u32, stagger_ms: u32) {
         let radians = yaw_degrees / DEGREES;
-        self.slashes.push(Slash { owner_id, tag, area, x, y, dir_x: radians.cos(), dir_y: radians.sin(), damage, hit_ms, stagger_ms });
+        self.slashes.push(Slash { owner_id, tag, area, x, y, dir_x: radians.cos(), dir_y: radians.sin(), damage, hit_ms, stagger_ms, magic });
     }
 
     /// 그 사람의 아직 판정하지 않은 스킬 범위를 지운다(회피로 시전이 끊김)
@@ -882,7 +905,7 @@ impl MonsterField {
                 .map(|m| m.id)
                 .collect();
             for id in targets {
-                if self.damage(id, slash.owner_id, slash.damage, slash.dir_x, slash.dir_y, now_ms, events) && slash.stagger_ms > 0 {
+                if self.damage_typed(id, slash.owner_id, slash.damage, slash.magic, slash.dir_x, slash.dir_y, now_ms, events) && slash.stagger_ms > 0 {
                     self.stagger(id, slash.stagger_ms, now_ms, events);
                 }
             }
@@ -1258,5 +1281,28 @@ fn update_monster(terrain: Terrain, monster: &mut Monster, now_ms: u32, dt: f32,
             }
         }
         MonsterState::Idle | MonsterState::Stagger => {}
+    }
+}
+
+#[cfg(test)]
+mod weakness_tests {
+    use super::*;
+
+    #[test]
+    fn spirit_is_weak_to_physical_and_golem_to_magic() {
+        let mut field = MonsterField::new(None, 1, 0);
+        let mut events = MonsterEvents::default();
+        let beast = field.spawn_at(0, 0.0, 0.0, 0).id;
+        let spirit = field.spawn_at(1, 500.0, 0.0, 0).id;
+        let golem = field.spawn_at(2, 1000.0, 0.0, 0).id;
+        let hp = |field: &MonsterField, id: u16| field.monster(id).unwrap().hp;
+        let (b0, s0, g0) = (hp(&field, beast), hp(&field, spirit), hp(&field, golem));
+        field.damage_typed(beast, 1, 10.0, false, 1.0, 0.0, 0, &mut events);
+        field.damage_typed(spirit, 1, 10.0, false, 1.0, 0.0, 0, &mut events);
+        field.damage_typed(golem, 1, 10.0, false, 1.0, 0.0, 0, &mut events);
+        assert_eq!((b0 - hp(&field, beast), s0 - hp(&field, spirit), g0 - hp(&field, golem)), (10.0, 15.0, 10.0), "physical");
+        field.damage_typed(spirit, 1, 10.0, true, 1.0, 0.0, 1000, &mut events);
+        field.damage_typed(golem, 1, 10.0, true, 1.0, 0.0, 1000, &mut events);
+        assert_eq!((s0 - hp(&field, spirit), g0 - hp(&field, golem)), (25.0, 25.0), "magic: spirit normal, golem weak");
     }
 }
