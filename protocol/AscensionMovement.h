@@ -35,8 +35,8 @@ namespace asc::move
     // 회피: 0.65초(39틱) 동안 300cm. 거리 곡선은 1인 데모와 같다(천천히 시작·끝).
     inline constexpr int kDodgeTicks = 39;
     inline constexpr float kDodgeDistance = 300.f;
-    // 재사용 대기 1초. 클라이언트 실제 시간 검사(1.0초)가 항상 더 엄격하도록 2틱 짧게 둔다.
-    inline constexpr int kDodgeCooldownTicks = kTickRate - 2;
+    // 재사용 대기 5초(v14, 기획 D-18). 클라이언트 실제 시간 검사(5.0초)가 항상 더 엄격하도록 2틱 짧게 둔다.
+    inline constexpr int kDodgeCooldownTicks = kTickRate * 5 - 2;
 
     inline constexpr std::uint8_t kInputDodge = 1;
 

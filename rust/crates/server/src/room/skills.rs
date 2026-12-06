@@ -1,6 +1,6 @@
 //! 스킬 판정(v10). 클라이언트가 `C_SkillCast`를 보내면 서버가 확인하고 명중 시각에 판정한다.
 //!
-//! - 확인: 살아 있음, 배운 스킬(`Loadout`), 다른 스킬 동작 중이 아님, 재사용 대기(지연 여유 150ms), 마나(서버가 회복까지 계산).
+//! - 확인: 살아 있음, 배운 스킬(`Loadout`), 다른 스킬 동작 중이 아님, 재사용 대기(지연 여유 150ms). 마나는 v14에 없앴다.
 //! - 수치: `data/Skills.tsv`(클라이언트와 같은 파일). 피해 공식은 `asc_game::skills`.
 //! - 범위(부채꼴·원·직선): 준비 시간 뒤부터 간격마다 타수만큼 몬스터 범위 판정을 예약한다(경직 포함).
 //! - 투사체(속도 > 0): 서버가 날린다. 관통 수, 한 번에 여러 발(각도), 연속 발사, 추적, 명중 폭발, 둔화·밀쳐내기·경직.
@@ -12,7 +12,7 @@
 //! - 버프 스킬(마검 발현·피의 갈증·거대화)은 아직 Unsupported.
 
 use super::status::Effects;
-use super::{buffer, ActiveAttack, Room, BODY_RADIUS, MAX_HP};
+use super::{buffer, ActiveAttack, Room, BODY_RADIUS};
 use crate::log;
 use asc_game::monsters::Area;
 use asc_game::skills::{self, Shape, SkillDef};
@@ -60,19 +60,9 @@ pub(super) struct SkillShot {
 }
 
 impl Room {
-    fn refresh_mana(&mut self, index: usize, now_ms: u32) {
-        let member = &mut self.members[index];
-        let stats = member.loadout.stats;
-        let elapsed = now_ms.wrapping_sub(member.mana_ms) as f32 / 1000.0;
-        member.mana = (member.mana + skills::mana_regen_per_second(stats) * elapsed.max(0.0)).min(skills::max_mana(stats));
-        member.mana_ms = now_ms;
-    }
-
-    /// 새 삶·새 판: 마나 가득, 재사용 대기 없음
+    /// 새 삶·새 판: 재사용 대기 없음
     pub(super) fn reset_skills(&mut self, index: usize, now_ms: u32) {
         let member = &mut self.members[index];
-        member.mana = skills::max_mana(member.loadout.stats);
-        member.mana_ms = now_ms;
         member.skill_cooldowns.clear();
         member.skill_action_until_ms = now_ms;
         member.shield_hp = 0.0;
@@ -95,7 +85,6 @@ impl Room {
         packet.y = member.position.y;
         packet.start_server_ms = now_ms;
         packet.hit_server_ms = hit_ms;
-        packet.mana_after = member.mana;
         packet.cooldown_end_server_ms = member.skill_cooldowns.get(&def_number).copied().unwrap_or(0);
         if result == SkillCastResult::Ok {
             self.broadcast(buffer(&packet));
@@ -167,15 +156,10 @@ impl Room {
                 return reject(self, SkillCastResult::Cooldown);
             }
         }
-        self.refresh_mana(index, now_ms);
-        if self.members[index].mana + 0.01 < def.mana {
-            return reject(self, SkillCastResult::NoMana);
-        }
 
-        // 받아들임
+        // 받아들임(v14: 마나 없음, 재사용 대기만)
         let member = &mut self.members[index];
-        member.mana -= def.mana;
-        member.skill_cooldowns.insert(number, now_ms + skills::cooldown_ms(def, learned.rank));
+        member.skill_cooldowns.insert(number, now_ms + skills::cooldown_ms(def, learned.rank, member.loadout.stats));
         member.skill_action_until_ms = now_ms + def.action_ms.max(def.cast_ms);
         if def.param("superArmor", 0.0) > 0.0 {
             member.super_armor_until_ms = member.skill_action_until_ms; // 시전 중 경직·밀쳐내기 면역
@@ -199,7 +183,7 @@ impl Room {
         self.next_skill_tag = self.next_skill_tag.wrapping_add(1).max(1);
         let team = self.members[index].team;
         let zone = self.members[index].rift_gate.is_some() as u8;
-        log!("방 {} 스킬: {} {} (피해 {:.1}, 마나 {:.0})", self.team_code, self.members[index].name, def.id, damage, self.members[index].mana);
+        log!("방 {} 스킬: {} {} (피해 {:.1})", self.team_code, self.members[index].name, def.id, damage);
 
         let hits = def.hits.max(1);
         match def.shape {
@@ -285,9 +269,9 @@ impl Room {
             }
             Shape::SelfOnly if Self::is_buff(def) => self.apply_buff(index, def, now_ms),
             Shape::SelfOnly => {
-                let shield = def.param("shield", 0.0);
+                let shield = def.param("shield", 0.0) * self.base_max_hp(index);
                 let member = &mut self.members[index];
-                member.shield_hp = MAX_HP * shield;
+                member.shield_hp = shield;
                 member.shield_until_ms = now_ms + (def.param("shieldTime", 0.0) * 1000.0) as u32;
             }
             Shape::Projectile => {}
@@ -315,6 +299,7 @@ impl Room {
             packet.result = HitResult::Healed.raw();
             packet.damage = m.hp - before;
             packet.hp_after = m.hp;
+            packet.max_hp_after = max;
             packet.hit_server_ms = now_ms;
             log!("방 {} 치유: {} +{:.0} (HP {:.0})", self.team_code, m.name, m.hp - before, m.hp);
             self.broadcast(buffer(&packet));

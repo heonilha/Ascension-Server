@@ -179,6 +179,7 @@ namespace
     std::pair<HitResult, int> Expect(const DodgeTrial& trial, const ModeRules& rules, int latencyMs)
     {
         if (!trial.pressed) return {HitResult::Hit, 1000};
+        if (rules.iframeMs == 0) return {HitResult::Hit, 1000}; // v14: 회피 무적 없음 → 범위 안이면 언제나 피격
         const std::int64_t arrival = static_cast<std::int64_t>(trial.pressServerMs) + latencyMs;
         const std::int64_t allowed = trial.reportedRttMs == 0
                                          ? rules.rewindCapMs

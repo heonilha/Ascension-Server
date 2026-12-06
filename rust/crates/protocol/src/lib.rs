@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(not(target_endian = "little"))]
 compile_error!("프로토콜은 리틀 엔디언 전용이다.");
 
-pub const VERSION: u16 = 13;
+pub const VERSION: u16 = 14;
 pub const MAX_PACKET_SIZE: u16 = 4096;
 /// UTF-8, 널 문자 포함
 pub const NAME_LENGTH: usize = 32;
@@ -671,10 +671,12 @@ packet! {
 
 packet! {
     /// 부활: 시작 위치로 옮기고 HP를 채운다.
-    SRespawn [24] {
+    SRespawn [28] {
         player_id: u32,
         position: Vec3,
         hp: f32,
+        /// v14: 최대 체력
+        max_hp: f32,
     }
 }
 
@@ -846,7 +848,7 @@ packet! {
 
 packet! {
     /// 스킬 사용 결과. Ok면 방 전체, 아니면 쓴 사람에게만.
-    SSkillCast [38] {
+    SSkillCast [34] {
         player_id: u32,
         skill_number: u8,
         /// `SkillCastResult` 값
@@ -856,7 +858,6 @@ packet! {
         y: f32,
         start_server_ms: u32,
         hit_server_ms: u32,
-        mana_after: f32,
         cooldown_end_server_ms: u32,
     }
 }
@@ -914,7 +915,7 @@ packet! {
 
 packet! {
     /// 공격 범위 안에 있던 플레이어 한 명의 판정 결과. attack_id 0 = 자기장 피해(1초마다).
-    SHitResult [31] {
+    SHitResult [35] {
         attack_id: u32,
         target_id: u32,
         /// `HitResult` 값
@@ -926,6 +927,8 @@ packet! {
         dodge_server_ms: u32,
         /// 그 회피를 도착 시각보다 얼마나 과거로 인정했는지
         rewind_ms: u16,
+        /// v14: 대상의 최대 체력. 최대치만 바뀌어도 Healed(damage 0)로 보낸다
+        max_hp_after: f32,
     }
 }
 
@@ -1016,7 +1019,7 @@ mod tests {
         assert!(bytes[4..].iter().all(|&b| b == 0));
 
         let hit = make::<SHitResult>();
-        assert_eq!({ hit.header.size }, 31);
+        assert_eq!({ hit.header.size }, 35);
         assert_eq!(PacketId::from_raw(hit.header.id), Some(PacketId::SHitResult));
     }
 

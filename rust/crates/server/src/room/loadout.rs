@@ -53,9 +53,18 @@ impl Room {
 
     pub(super) fn stat_command(&mut self, player_id: u32, packet: &CStatCommand) {
         let Some(index) = self.find(player_id) else { return };
+        let now_ms = crate::clock::server_time_ms();
+        let max_before = self.max_hp_of(index, now_ms);
         let member = &mut self.members[index];
         let result = member.loadout.apply_stat(packet.stat, packet.amount, &member.progress);
         log!("방 {} 스탯 {}번 +{}: {} → {:?}", self.team_code, packet.stat, packet.amount, member.name, result);
         self.send_loadout(index, result, 0x10 + packet.stat.min(0x0F), 0);
+        // 체력 스탯(v14): 최대 체력이 늘어난 만큼 회복하고 모두에게 알린다
+        let gain = self.max_hp_of(index, now_ms) - max_before;
+        if gain != 0.0 && !self.members[index].dead {
+            let member = &mut self.members[index];
+            member.hp = (member.hp + gain).max(1.0);
+            self.send_hp(index, gain, now_ms);
+        }
     }
 }

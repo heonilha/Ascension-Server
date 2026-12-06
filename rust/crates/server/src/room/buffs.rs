@@ -6,7 +6,7 @@
 //!   크기 1.5배는 화면 표시(클라이언트가 `S_SkillCast`를 보고 키운다), 넉백 면역은 플레이어 넉백이 없어 할 일이 없다.
 //! - 세 버프는 함께 켤 수 있고 공격력 증가는 더한다. 체력 변화는 `S_HitResult` Healed(새 체력)로 알린다.
 
-use super::{buffer, Room, MAX_HP};
+use super::{buffer, Room};
 use crate::log;
 use asc_game::skills;
 use asc_protocol::*;
@@ -29,12 +29,18 @@ impl Room {
         def.param("duration", 0.0) > 0.0
     }
 
+    /// 버프를 뺀 최대 체력(v14: 체력 스탯)
+    pub(super) fn base_max_hp(&self, index: usize) -> f32 {
+        skills::max_hp(self.members[index].loadout.stats)
+    }
+
+    /// 지금 최대 체력: 체력 스탯 + 거대화
     pub(super) fn max_hp_of(&self, index: usize, now_ms: u32) -> f32 {
-        let member = &self.members[index];
-        if active(member.giant_until_ms, now_ms) {
-            MAX_HP * (1.0 + def(GIANT).map_or(0.0, |d| d.param("hp", 0.0)))
+        let base = self.base_max_hp(index);
+        if active(self.members[index].giant_until_ms, now_ms) {
+            base * (1.0 + def(GIANT).map_or(0.0, |d| d.param("hp", 0.0)))
         } else {
-            MAX_HP
+            base
         }
     }
 
@@ -65,13 +71,15 @@ impl Room {
         }
     }
 
-    fn send_hp(&self, index: usize, amount: f32, now_ms: u32) {
+    /// 체력 변화(회복·최대 체력 변화)를 모두에게 알린다(`S_HitResult` Healed, 새 체력·최대 체력)
+    pub(super) fn send_hp(&self, index: usize, amount: f32, now_ms: u32) {
         let member = &self.members[index];
         let mut packet = make::<SHitResult>();
         packet.target_id = member.player_id;
         packet.result = HitResult::Healed.raw();
         packet.damage = amount;
         packet.hp_after = member.hp;
+        packet.max_hp_after = self.max_hp_of(index, now_ms);
         packet.hit_server_ms = now_ms;
         self.broadcast(buffer(&packet));
     }
@@ -104,7 +112,7 @@ impl Room {
                 self.members[index].giant_until_ms = until;
                 if !was_giant {
                     // 최대 체력이 늘어난 만큼 회복
-                    let gain = MAX_HP * d.param("hp", 0.0);
+                    let gain = self.base_max_hp(index) * d.param("hp", 0.0);
                     let max = self.max_hp_of(index, now_ms);
                     let member = &mut self.members[index];
                     member.hp = (member.hp + gain).min(max);
@@ -128,13 +136,16 @@ impl Room {
             if member.giant_until_ms == 0 || active(member.giant_until_ms, now_ms) {
                 continue;
             }
+            let base = self.base_max_hp(index);
             let member = &mut self.members[index];
             member.giant_until_ms = 0;
-            if member.hp > MAX_HP {
-                let lost = member.hp - MAX_HP;
-                member.hp = MAX_HP;
+            if member.hp > base {
+                let lost = member.hp - base;
+                member.hp = base;
                 log!("방 {} 거대화 끝: {} 체력 {:.0}", self.team_code, member.name, member.hp);
                 self.send_hp(index, -lost, now_ms);
+            } else {
+                self.send_hp(index, 0.0, now_ms); // 최대 체력만 줄었다
             }
         }
     }

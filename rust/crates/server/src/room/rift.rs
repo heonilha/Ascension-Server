@@ -9,7 +9,7 @@
 //!   (그곳이 자기장 밖이면 안쪽 안전한 곳으로).
 //! - 2라운드가 끝날 때까지 아무도 안 들어가면 닫힌다. 판이 끝나거나 새 판이 시작되면 처음 상태로 돌아간다.
 
-use super::{Room, MAX_HP};
+use super::Room;
 use crate::log;
 use asc_game::match_rules::{self, RIFT_REWARD_STATS, RIFT_REWARD_XP, RIFT_ZONE_DAMAGE};
 use asc_movement::GROUND_Z;
@@ -180,8 +180,9 @@ impl Room {
         }
         let (Some(radius), Some(arena)) = (self.rift_zone_radius(now_ms), self.layout.rift_arena) else { return };
         let percent = if now_ms < start_ms + schedule.pvp_late_ms { RIFT_ZONE_DAMAGE[0] } else { RIFT_ZONE_DAMAGE[1] };
-        let damage = MAX_HP * percent / 100.0;
         for index in 0..self.members.len() {
+            let max_hp = self.max_hp_of(index, now_ms);
+            let damage = max_hp * percent / 100.0;
             let member = &mut self.members[index];
             if member.dead || member.rift_gate.is_none() || (member.position.x - arena.x).hypot(member.position.y - arena.y) <= radius {
                 continue;
@@ -193,6 +194,7 @@ impl Room {
             result.result = HitResult::Hit.raw();
             result.damage = damage;
             result.hp_after = member.hp;
+            result.max_hp_after = max_hp;
             result.hit_server_ms = now_ms;
             let died = member.hp <= 0.0;
             if died {

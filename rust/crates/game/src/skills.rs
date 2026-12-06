@@ -1,9 +1,11 @@
 //! 스킬 표와 공식. 표는 클라이언트와 같은 파일(`data/Skills.tsv`, 클라이언트 `Data/Skills.tsv`를 그대로 복사)을 빌드할 때 넣는다.
 //!
 //! 공식(클라이언트 `UCLSkillComponent`와 같다):
-//! - 피해 = (20 + 힘 × 2) × 배율 × (1 + 해당 스탯 × 1%) × (1 + 0.2 × (단계 − 1)) × 각성 1.5
-//! - 재사용 대기 = 쿨 × (1 − 0.1 × (단계 − 1))
-//! - 마나: 최대 100 + 지능 × 5, 초당 4 × (1 + 지능 × 1%) 회복
+//! - 공격력: 물리 = 20 + 힘 × 2, 마법(지능 계열 스킬) = 20 + 지능 × 2 (v14, 기획 D-14·D-15)
+//! - 피해 = 공격력 × 배율 × (1 + 해당 스탯 × 1%) × (1 + 0.2 × (단계 − 1)) × 각성 1.5
+//! - 재사용 대기 = 쿨 × (1 − 0.1 × (단계 − 1)) × (1 − 지능 × 0.3%) (v14)
+//! - 마나 없음(v14, D-14). 표의 Mana 칸은 읽지 않는다.
+//! - 체력(v14): 최대 체력 = 100 + (체력 − 5) × 20, 방어력 = 체력 스탯(임시), 받는 피해 × 100 / (100 + 방어력)
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -39,7 +41,6 @@ pub struct SkillDef {
     pub hits: u32,
     pub interval_ms: u32,
     pub cooldown_ms: u32,
-    pub mana: f32,
     pub cast_ms: u32,
     pub action_ms: u32,
     pub stagger_ms: u32,
@@ -122,7 +123,6 @@ pub fn parse(text: &str) -> Result<Vec<SkillDef>, String> {
             hits: num("Hits").round().max(0.0) as u32,
             interval_ms: ms(num("Interval")),
             cooldown_ms: ms(num("Cooldown")),
-            mana: num("Mana"),
             cast_ms: ms(num("Cast")),
             action_ms: ms(num("Action")),
             stagger_ms: ms(num("Stagger")),
@@ -132,24 +132,45 @@ pub fn parse(text: &str) -> Result<Vec<SkillDef>, String> {
     Ok(out)
 }
 
+/// 지능 스탯 번호
+pub const STAT_INT: u8 = 2;
+/// 체력 스탯 번호
+pub const STAT_VIT: u8 = 3;
+/// 스탯 시작 값
+pub const BASE_STAT: u16 = 5;
+
+/// 공격력. 지능 계열 스킬은 마법 공격력(지능 × 2), 나머지는 물리 공격력(힘 × 2).
+pub fn attack_power(stats: [u16; 4], magic: bool) -> f32 {
+    20.0 + stats[if magic { STAT_INT as usize } else { 0 }] as f32 * 2.0
+}
+
 /// 한 번 맞을 때의 피해. `stats`는 [힘, 민첩, 지능, 체력].
 pub fn damage(def: &SkillDef, stats: [u16; 4], rank: u8, awakened: bool) -> f32 {
-    let attack = 20.0 + stats[0] as f32 * 2.0;
+    let attack = attack_power(stats, def.stat == STAT_INT);
     let rank_bonus = 1.0 + 0.2 * (rank.max(1) - 1) as f32;
     let awaken = if awakened { 1.5 } else { 1.0 };
     attack * def.multiplier * (1.0 + stats[def.stat as usize] as f32 * 0.01) * rank_bonus * awaken
 }
 
-pub fn cooldown_ms(def: &SkillDef, rank: u8) -> u32 {
-    (def.cooldown_ms as f32 * (1.0 - 0.1 * (rank.max(1) - 1) as f32)).round() as u32
+/// 재사용 대기. 지능 1당 0.3% 줄어든다(최대 60%까지만).
+pub fn cooldown_ms(def: &SkillDef, rank: u8, stats: [u16; 4]) -> u32 {
+    let int_scale = 1.0 - (stats[STAT_INT as usize] as f32 * 0.003).min(0.6);
+    (def.cooldown_ms as f32 * (1.0 - 0.1 * (rank.max(1) - 1) as f32) * int_scale).round() as u32
 }
 
-pub fn max_mana(stats: [u16; 4]) -> f32 {
-    100.0 + stats[2] as f32 * 5.0
+/// 최대 체력(버프 제외): 100 + (체력 − 5) × 20
+pub fn max_hp(stats: [u16; 4]) -> f32 {
+    100.0 + (stats[STAT_VIT as usize] as f32 - BASE_STAT as f32) * 20.0
 }
 
-pub fn mana_regen_per_second(stats: [u16; 4]) -> f32 {
-    4.0 * (1.0 + stats[2] as f32 * 0.01)
+/// 방어력(임시: 체력 스탯과 같다)
+pub fn armor(stats: [u16; 4]) -> f32 {
+    stats[STAT_VIT as usize] as f32
+}
+
+/// 방어력으로 줄인 받는 피해 배율: 100 / (100 + 방어력)
+pub fn armor_scale(stats: [u16; 4]) -> f32 {
+    100.0 / (100.0 + armor(stats))
 }
 
 #[cfg(test)]
@@ -166,9 +187,24 @@ mod tests {
         // 클라이언트 시험과 같은 값: (20 + 5×2) × 200% × (1 + 5%) = 63
         assert!((damage(smash, [5; 4], 1, false) - 63.0).abs() < 0.01);
         assert!((damage(smash, [5; 4], 2, false) - 63.0 * 1.2).abs() < 0.01);
-        assert_eq!(cooldown_ms(smash, 2), 3600);
+        // 재사용 대기: 강화 −10%, 지능 5 × 0.3% = −1.5%
+        assert_eq!(cooldown_ms(smash, 2, [5, 5, 0, 5]), 3600);
+        assert_eq!(cooldown_ms(smash, 2, [5; 4]), (4000.0f32 * 0.9 * 0.985).round() as u32);
         let multi = find(17).unwrap();
         assert!(multi.is_projectile() && multi.param("arrows", 1.0) == 3.0 && multi.interval_ms == 160);
         assert_eq!(find(24).unwrap().id, "Bow.Heal");
+    }
+
+    #[test]
+    fn magic_skills_use_int_and_vitality_sets_hp_and_armor() {
+        let t = table();
+        let magic = t.iter().find(|d| d.stat == STAT_INT && d.multiplier > 0.0).unwrap();
+        // 지능 15·힘 5: 마법 공격력 20 + 30 = 50
+        let stats = [5, 5, 15, 5];
+        let expected = 50.0 * magic.multiplier * (1.0 + 0.15);
+        assert!((damage(magic, stats, 1, false) - expected).abs() < 0.01);
+        assert_eq!(max_hp([5; 4]), 100.0);
+        assert_eq!(max_hp([5, 5, 5, 10]), 200.0);
+        assert!((armor_scale([5, 5, 5, 10]) - 100.0 / 110.0).abs() < 1e-6);
     }
 }

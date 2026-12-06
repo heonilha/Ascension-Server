@@ -51,6 +51,7 @@ const MAX_INPUT_BACKLOG: f64 = TICK_RATE as f64 * 0.5;
 const INPUT_RATE_TOLERANCE: f64 = 1.03;
 
 // 전투 수치(P1 시험값)
+/// 시작 최대 체력(체력 스탯 5). 실제 최대 체력은 `asc_game::skills::max_hp`(체력 스탯)와 거대화(`max_hp_of`)
 const MAX_HP: f32 = 100.0;
 /// 부활 지점에 몰린 몬스터에게 바로 다시 죽지 않게
 const RESPAWN_PROTECTION_MS: u32 = 2000;
@@ -311,9 +312,7 @@ struct Member {
     gate_hold: Option<(usize, u32)>,
     /// 골드(황금 고블린 보상). 한 판 동안 유지
     gold: u32,
-    /// 스킬(v10): 마나(mana_ms에 잰 값), 스킬 번호 → 다시 쓸 수 있는 시각, 스킬 동작이 끝나는 시각
-    mana: f32,
-    mana_ms: u32,
+    /// 스킬(v10): 스킬 번호 → 다시 쓸 수 있는 시각, 스킬 동작이 끝나는 시각. 마나는 v14에 없앴다
     skill_cooldowns: HashMap<u8, u32>,
     skill_action_until_ms: u32,
     /// 보호막(스킬): 이 시각까지 받는 피해를 먼저 흡수
@@ -722,8 +721,6 @@ impl Room {
             rift_used: false,
             gate_hold: None,
             gold: 0,
-            mana: asc_game::skills::max_mana(Loadout::default().stats),
-            mana_ms: now_ms,
             skill_cooldowns: HashMap::new(),
             skill_action_until_ms: 0,
             shield_hp: 0.0,
@@ -814,6 +811,12 @@ impl Room {
         }
         for index in 0..self.members.len() {
             self.send_loadout(index, LoadoutResult::Ok, 0, 0);
+            // 스탯이 초기화되어 최대 체력이 줄었을 수 있다(v14)
+            let max = self.max_hp_of(index, server_time_ms());
+            if self.members[index].hp > max {
+                self.members[index].hp = max;
+            }
+            self.send_hp(index, 0.0, server_time_ms());
         }
     }
 
@@ -1052,7 +1055,7 @@ impl Room {
         member.respawn_at_ms = None;
         member.rift_gate = None;
         member.gate_hold = None;
-        member.hp = MAX_HP;
+        member.hp = asc_game::skills::max_hp(member.loadout.stats); // 거대화는 아래 reset_skills가 끈다
         member.protected_until_ms = now_ms + RESPAWN_PROTECTION_MS;
         member.position = position;
         member.velocity = Vec3::zeroed();
@@ -1070,6 +1073,7 @@ impl Room {
         packet.player_id = player_id;
         packet.position = member.position;
         packet.hp = member.hp;
+        packet.max_hp = member.hp;
         log!("방 {} 부활: {}", self.team_code, member.name);
         self.broadcast(buffer(&packet));
         self.reset_skills(index, now_ms);
@@ -1301,12 +1305,13 @@ impl Room {
     fn apply_zone_damage(&mut self, now_ms: u32) {
         let Some((phase, elapsed)) = self.running(now_ms) else { return };
         let radius = phase.radius_at(elapsed);
-        let damage = MAX_HP * phase.damage_percent / 100.0;
-        if damage <= 0.0 {
+        if phase.damage_percent <= 0.0 {
             return;
         }
         let mut died_teams: Vec<u8> = Vec::new();
         for index in 0..self.members.len() {
+            let max_hp = self.max_hp_of(index, now_ms);
+            let damage = max_hp * phase.damage_percent / 100.0; // 초당 최대 체력의 n%
             let member = &mut self.members[index];
             if member.dead || member.rift_gate.is_some() || !match_rules::outside_zone(member.position.x, member.position.y, radius) {
                 continue; // 균열 안은 전투장 자기장(rift.rs)만 받는다
@@ -1318,6 +1323,7 @@ impl Room {
             result.result = HitResult::Hit.raw();
             result.damage = damage;
             result.hp_after = member.hp;
+            result.max_hp_after = max_hp;
             result.hit_server_ms = now_ms;
             let died = member.hp <= 0.0;
             if died {
@@ -1616,7 +1622,11 @@ impl Room {
     }
 
     fn resolve(&mut self, attack: &ActiveAttack, index: usize, allowed_rewind_ms: u32) {
-        let taken = self.taken_scale(index, attack.hit_ms) * self.player_damage_scale(attack.attacker_id); // 거대화, 공격자의 인간 학살자
+        // 거대화, 공격자의 인간 학살자, 방어력(v14: 체력 스탯)
+        let taken = self.taken_scale(index, attack.hit_ms)
+            * self.player_damage_scale(attack.attacker_id)
+            * asc_game::skills::armor_scale(self.members[index].loadout.stats);
+        let max_hp = self.max_hp_of(index, attack.hit_ms);
         let rules = self.rules;
         let team_code = self.team_code;
         let member = &mut self.members[index];
@@ -1690,6 +1700,7 @@ impl Room {
             log!("방 {} 판정: 공격 {} → {} 피격 {:.0} (HP {:.0})", team_code, attack.attack_id, member.name, attack.damage, member.hp);
         }
         result.hp_after = member.hp;
+        result.max_hp_after = max_hp;
 
         // 사망: 부활할 때까지(연습 방은 C_Respawn, 매치는 부활 대기 뒤) 몬스터가 노리지 않고 공격·회피를 받지 않는다.
         let died = member.hp <= 0.0;
@@ -1790,6 +1801,9 @@ impl Room {
 mod tests {
     use super::*;
     use crate::session::SessionHandle;
+
+    /// 시작 체력 스탯 5 = 방어력 5: 받는 피해 × 100 / 105 (v14)
+    const ARMOR5: f32 = 100.0 / 105.0;
 
     /// 시험용 짧은 시간표: 1~4라운드 1000/1000/1000/1000ms, 축소 500ms, 부활 대기 300/400/500ms
     fn short_schedule() -> MatchSchedule {
@@ -2046,6 +2060,27 @@ mod tests {
     }
 
     #[test]
+    fn vitality_raises_max_hp_and_reduces_damage() {
+        let mut room = match_room();
+        let mut rx = join(&mut room, 1, 1);
+        room.award_xp(1, 20, ProgressReason::Monster); // 2레벨: 스탯 +3
+        room.members[0].hp = 50.0;
+        let mut stat = make::<CStatCommand>();
+        stat.stat = 3; // 체력
+        stat.amount = 3;
+        room.stat_command(1, &stat);
+        // 최대 체력 100 + 3 × 20 = 160, 늘어난 60만큼 회복
+        let healed = received::<SHitResult>(&mut rx).pop().expect("hp_notice").0;
+        assert_eq!(({ healed.result }, { healed.hp_after }, { healed.max_hp_after }, { healed.damage }), (HitResult::Healed.raw(), 110.0, 160.0, 60.0));
+        assert_eq!(room.max_hp_of(0, server_time_ms()), 160.0);
+        // 방어력 8: 받는 피해 × 100 / 108
+        assert!((asc_game::skills::armor_scale(room.members[0].loadout.stats) - 100.0 / 108.0).abs() < 1e-6);
+        kill(&mut room, 1, 1000);
+        room.revive(0, Vec3::zeroed(), 2000);
+        assert_eq!(room.members[0].hp, 160.0, "revive_at_new_max");
+    }
+
+    #[test]
     fn waits_for_two_teams_then_counts_down_and_starts_at_bases() {
         let mut room = match_room();
         let mut a = join(&mut room, 1, 1);
@@ -2096,7 +2131,7 @@ mod tests {
         room.attacks.push(attack);
         room.update_combat(10_000);
         assert_eq!(member(&room, 2).hp, MAX_HP); // 같은 팀
-        assert_eq!(member(&room, 3).hp, MAX_HP - SLASH_DAMAGE); // 다른 팀
+        assert!((member(&room, 3).hp - (MAX_HP - SLASH_DAMAGE * ARMOR5)).abs() < 0.01); // 다른 팀, 방어력
     }
 
     #[test]
@@ -2438,13 +2473,11 @@ mod tests {
     }
 
     #[test]
-    fn smash_hits_cone_at_cast_end_with_stagger_and_spends_mana() {
+    fn smash_hits_cone_at_cast_end_with_stagger() {
         let (mut room, now) = skill_room(&[1]);
         let front = spawn(&mut room, 2, 150.0, -3000.0);
         let behind = spawn(&mut room, 2, -150.0, -3000.0);
         assert!(cast(&mut room, 1, 0.0, now).is_some(), "smash_accepted");
-        let full = asc_game::skills::max_mana([5; 4]);
-        assert!((room.members[0].mana - (full - 10.0)).abs() < 0.5, "spends_10_mana: {}", room.members[0].mana);
         tick_monsters(&mut room, now + 500);
         assert_eq!(hp(&room, front), 150.0, "waits_for_cast_end");
         tick_monsters(&mut room, now + 560);
@@ -2455,18 +2488,16 @@ mod tests {
     }
 
     #[test]
-    fn skill_rejects_busy_cooldown_mana_unlearned_and_unsupported() {
+    fn skill_rejects_busy_cooldown_unlearned_and_unsupported() {
         let (mut room, now) = skill_room(&[1, 22]);
         assert!(cast(&mut room, 1, 0.0, now).is_some());
         assert!(cast(&mut room, 1, 0.0, now + 100).is_none(), "busy_during_action");
         assert!(cast(&mut room, 1, 0.0, now + 1500).is_none(), "cooldown_4s");
+        // 지능 5: 4초 × (1 − 1.5%) = 3.94초. 3.7초에는 아직(여유 150ms 포함)
+        assert!(cast(&mut room, 1, 0.0, now + 3700).is_none(), "cooldown_with_int_reduction");
         assert!(cast(&mut room, 2, 0.0, now + 1500).is_none(), "unlearned");
         assert!(cast(&mut room, 22, 0.0, now + 1500).is_none(), "bow_shield_not_supported_yet");
-        room.members[0].mana = 5.0;
-        room.members[0].mana_ms = now + 4200;
-        assert!(cast(&mut room, 1, 0.0, now + 4200).is_none(), "no_mana");
-        room.members[0].mana = 50.0;
-        assert!(cast(&mut room, 1, 0.0, now + 4200).is_some(), "ready_again_after_cooldown");
+        assert!(cast(&mut room, 1, 0.0, now + 4200).is_some(), "ready_again_after_cooldown_no_mana_needed");
     }
 
     #[test]
@@ -2601,7 +2632,7 @@ mod tests {
         assert_eq!(player_hp(&room, 2), 100.0, "pvp_waits_match_windup");
         room.update_combat(now + 1000);
         let per = skills_damage(4);
-        assert!((100.0 - player_hp(&room, 2) - per * 2.0).abs() < 0.1, "quick_two_hits_on_enemy: {}", player_hp(&room, 2));
+        assert!((100.0 - player_hp(&room, 2) - per * 2.0 * ARMOR5).abs() < 0.1, "quick_two_hits_on_enemy: {}", player_hp(&room, 2));
         assert_eq!(player_hp(&room, 3), 100.0, "ally_untouched");
     }
 
@@ -2619,7 +2650,7 @@ mod tests {
         cast(&mut room, 16, 0.0, now);
         fly(&mut room, now, now + 500);
         room.update_combat(now + 800);
-        assert!((100.0 - player_hp(&room, 2) - skills_damage(16)).abs() < 0.1, "arrow_hits_enemy_player: {}", player_hp(&room, 2));
+        assert!((100.0 - player_hp(&room, 2) - skills_damage(16) * ARMOR5).abs() < 0.1, "arrow_hits_enemy_player: {}", player_hp(&room, 2));
     }
 
     #[test]
@@ -2633,7 +2664,7 @@ mod tests {
         assert!((room.members[enemy].shield_hp - 20.0).abs() < 0.01, "shield_20");
         cast(&mut room, 1, 0.0, now);
         room.update_combat(now + 900);
-        assert!((player_hp(&room, 2) - (100.0 - (63.0 - 20.0))).abs() < 0.1, "shield_absorbs_20: {}", player_hp(&room, 2));
+        assert!((player_hp(&room, 2) - (100.0 - (63.0 * ARMOR5 - 20.0))).abs() < 0.1, "shield_absorbs_20: {}", player_hp(&room, 2));
         // 치유의 비: 4.5m 안 아군 +45, 최대 100
         let (mut room, now) = pvp_room(&[24]);
         place(&mut room, 3, 300.0, -3000.0);
@@ -2871,7 +2902,7 @@ mod tests {
         cast(&mut room, 4, 0.0, now);
         room.update_combat(now + 1000);
         let per = skills_damage(4);
-        assert!((100.0 - player_hp(&room, 2) - per * 2.0 * 1.1).abs() < 0.1, "plus_10_percent: {}", player_hp(&room, 2));
+        assert!((100.0 - player_hp(&room, 2) - per * 2.0 * 1.1 * ARMOR5).abs() < 0.1, "plus_10_percent: {}", player_hp(&room, 2));
         room.members[1].hp = 1.0;
         room.members[0].skill_action_until_ms = 0;
         assert!(cast(&mut room, 4, 0.0, now + 3000).is_some(), "second_cast");
