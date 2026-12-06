@@ -29,6 +29,9 @@ use asc_game::loadout::Loadout;
 use asc_game::match_rules::{self, running_phase, MatchSchedule, RunningPhase, ZONE_CENTER, ZONE_RADIUS};
 use asc_game::monsters::{tuning, MonsterEvents, MonsterField, MonsterPlayer};
 use asc_game::progression::{self, Progress, MONSTER_XP};
+
+/// 몬스터 경험치를 함께 받는 팀원 거리(cm, 기획 12.05 G14 "일정 거리" → 30m 임시)
+const XP_SHARE_RANGE: f32 = 3000.0;
 use asc_game::rng::Rng;
 use asc_game::room_layout::{practice_spawn_position, team_spawn_position_at, ARENA_HALF_DEPTH, ARENA_HALF_WIDTH, TEAM_BASE_RADIUS};
 use asc_game::CollisionMap;
@@ -789,6 +792,26 @@ impl Room {
         if self.mode == RoomMode::Match {
             session.send(buffer(&self.rift_state(now_ms)));
         }
+    }
+
+    /// 몬스터 경험치를 함께 받을 팀원(매치): 같은 팀, 서 있음(죽음·기절 제외), 막타 친 사람과 30m 안, 같은 쪽(둘 다 균열 밖 또는 같은 균열 안).
+    fn xp_sharers(&self, killer_id: u32) -> Vec<u32> {
+        let Some(k) = self.find(killer_id) else { return Vec::new() };
+        if self.mode != RoomMode::Match {
+            return Vec::new();
+        }
+        let killer = &self.members[k];
+        self.members
+            .iter()
+            .filter(|m| {
+                m.player_id != killer_id
+                    && m.team == killer.team
+                    && m.up()
+                    && m.rift_gate == killer.rift_gate
+                    && (m.position.x - killer.position.x).hypot(m.position.y - killer.position.y) <= XP_SHARE_RANGE
+            })
+            .map(|m| m.player_id)
+            .collect()
     }
 
     /// 경험치를 주고 모두에게 알린다(배율 적용, 최소 1).
@@ -1574,8 +1597,12 @@ impl Room {
                 if self.goblin_killed(hit.monster_id, hit.attacker_id) {
                     continue; // 황금 고블린: 경험치 대신 잡은 팀에 골드
                 }
-                // 처치한 사람(막타)에게 경험치
-                self.award_xp(hit.attacker_id, MONSTER_XP[(hit.kind as usize).min(2)], ProgressReason::Monster);
+                // 처치한 사람(막타)과 30m 안의 팀원(매치)에게 같은 경험치(기획 12.05 G14)
+                let xp = MONSTER_XP[(hit.kind as usize).min(2)];
+                self.award_xp(hit.attacker_id, xp, ProgressReason::Monster);
+                for mate in self.xp_sharers(hit.attacker_id) {
+                    self.award_xp(mate, xp, ProgressReason::Monster);
+                }
                 self.on_monster_killed(hit.monster_id, now_ms);
             }
         }
@@ -2198,6 +2225,20 @@ mod tests {
         let index = room.find(id).unwrap();
         room.members[index].hp = 0.0;
         room.hp_zero(index, DeathCause::Player, killer, now, true)
+    }
+
+    #[test]
+    fn monster_xp_shared_with_near_standing_teammates() {
+        let (mut room, t0) = downed_room();
+        join(&mut room, 4, 1);
+        place(&mut room, 4, ZONE_CENTER.0 + 3500.0, ZONE_CENTER.1); // 같은 팀이지만 35m 밖
+        assert_eq!(room.xp_sharers(1), vec![2], "same_team_within_30m_only");
+        down(&mut room, 2, 3, t0);
+        assert!(room.xp_sharers(1).is_empty(), "downed_teammate_gets_no_share");
+        let mut practice = Room::new(RoomMode::Practice, 2, RoomOptions::default());
+        join(&mut practice, 1, 1);
+        join(&mut practice, 2, 1);
+        assert!(practice.xp_sharers(1).is_empty(), "practice_room_has_no_sharing");
     }
 
     fn revive_packet(target: u32, hold: u8) -> CRevive {
