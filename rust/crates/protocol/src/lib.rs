@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(not(target_endian = "little"))]
 compile_error!("프로토콜은 리틀 엔디언 전용이다.");
 
-pub const VERSION: u16 = 15;
+pub const VERSION: u16 = 16;
 pub const MAX_PACKET_SIZE: u16 = 4096;
 /// UTF-8, 널 문자 포함
 pub const NAME_LENGTH: usize = 32;
@@ -166,6 +166,8 @@ wire_enum! {
         Wave = 5,
         /// 플레이어 충전 검기. charge 0~1
         HeavyWave = 6,
+        /// v16 활 기본 공격. charge = 당긴 정도 0~1. 알릴 때 radius = 속도, half_angle = 사거리
+        Arrow = 7,
     }
 }
 
@@ -1133,6 +1135,7 @@ mod tests {
         assert_eq!(RoomMode::from_raw(2), None);
         assert_eq!(MatchPhase::from_raw(5), None);
         assert_eq!(AttackKind::from_raw(0), None);
+        assert_eq!(AttackKind::from_raw(8), None);
     }
 
     #[test]

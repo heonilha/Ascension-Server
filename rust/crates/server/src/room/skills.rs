@@ -59,7 +59,93 @@ pub(super) struct SkillShot {
     effects: Effects,
 }
 
+/// 활 기본 공격(v16, 클라이언트 `HeroBow`와 맞춤): 당기기 0.55초에 가득, 0.25초 미만이면 쏘지 않음, 쏜 뒤 0.25초 지나야 다시 당김
+pub(super) const ARROW_FULL_DRAW_MS: u32 = 550;
+pub(super) const ARROW_MIN_DRAW: f32 = 0.25 / 0.55;
+/// 쏜 뒤 다음 화살까지 최소 간격(쏜 뒤 대기 0.25초 + 최소 당기기 0.25초, 지연 흔들림 50ms 여유)
+pub(super) const ARROW_MIN_INTERVAL_MS: u32 = 450;
+pub(super) const ARROW_DAMAGE: f32 = 20.0;
+/// 클라이언트 화살 속도 1250~2600cm/s(당긴 만큼). 중력·공기 저항으로 수평으로 쏘면 약 1.1초 날아가므로 사거리 = 속도 × 1.1
+pub(super) const ARROW_SPEED_MIN: f32 = 1250.0;
+pub(super) const ARROW_SPEED_MAX: f32 = 2600.0;
+pub(super) const ARROW_FLIGHT_S: f32 = 1.1;
+const ARROW_RADIUS: f32 = 15.0;
+/// 활 손에서 나가는 거리
+const ARROW_MUZZLE: f32 = 45.0;
+
+#[cfg(test)]
+impl SkillShot {
+    pub(super) fn speed_for_test(&self) -> f32 {
+        self.speed
+    }
+}
+
 impl Room {
+    /// C_Attack Arrow(v16): 화살 하나를 스킬 투사체로 쏜다. 몬스터(모든 방)와 다른 팀 플레이어(매치)를 친다.
+    /// 당긴 정도는 직전 화살 뒤 지난 시간으로 상한을 건다(당기기를 건너뛴 연사 방지).
+    pub(super) fn bow_attack(&mut self, index: usize, yaw: f32, requested: f32, now_ms: u32) {
+        let member = &self.members[index];
+        let interval = if member.has_attacked { now_ms.wrapping_sub(member.last_attack_ms) } else { u32::MAX };
+        if interval < ARROW_MIN_INTERVAL_MS {
+            return;
+        }
+        let possible = if interval == u32::MAX { 1.0 } else { ((interval.saturating_sub(250)) as f32 / ARROW_FULL_DRAW_MS as f32).min(1.0) };
+        let draw = (if requested.is_finite() { requested.clamp(0.0, 1.0) } else { 0.0 }).min(possible);
+        if draw < ARROW_MIN_DRAW - 0.05 {
+            log!("방 {} 화살 거부: {} (요청 {:.2}, 가능 {:.2})", self.team_code, member.name, requested, possible);
+            return;
+        }
+        let damage = ARROW_DAMAGE * (1.0 + self.attack_bonus(index, now_ms));
+        let member = &mut self.members[index];
+        member.has_attacked = true;
+        member.last_attack_ms = now_ms;
+        member.revealed_until_ms = now_ms + super::visibility::ATTACK_REVEAL_MS;
+        let speed = ARROW_SPEED_MIN + (ARROW_SPEED_MAX - ARROW_SPEED_MIN) * draw;
+        let range = speed * ARROW_FLIGHT_S;
+        let r = yaw.to_radians();
+        let (x, y) = (member.position.x + ARROW_MUZZLE * r.cos(), member.position.y + ARROW_MUZZLE * r.sin());
+        let (owner_id, owner_team, zone) = (member.player_id, member.team, member.rift_gate.is_some() as u8);
+        self.skill_shots.push(SkillShot {
+            owner_id,
+            owner_team,
+            zone,
+            hit_players: Vec::new(),
+            launch_ms: now_ms,
+            launched: false,
+            x,
+            y,
+            dir_x: r.cos(),
+            dir_y: r.sin(),
+            speed,
+            remaining: range,
+            radius: ARROW_RADIUS,
+            pierces: 1,
+            damage,
+            hit: Vec::new(),
+            homing_angle: 0.0,
+            turn_rate: 0.0,
+            target: None,
+            effects: Effects::default(),
+            stagger_ms: 0,
+            knockback: 0.0,
+            slow: 1.0,
+            slow_ms: 0,
+            explode: 0.0,
+        });
+        // 다른 사람 화면에 화살을 그리도록 알린다(radius = 속도, half_angle = 사거리)
+        let mut start = make::<SAttackStart>();
+        start.attacker_id = owner_id;
+        start.kind = AttackKind::Arrow.raw();
+        start.start_server_ms = now_ms;
+        start.hit_server_ms = now_ms;
+        start.center = Vec3 { x, y, z: self.members[index].position.z };
+        start.radius = speed;
+        start.half_angle = range;
+        start.yaw = yaw;
+        start.damage = damage;
+        self.broadcast(buffer(&start));
+    }
+
     /// 새 삶·새 판: 재사용 대기 없음
     pub(super) fn reset_skills(&mut self, index: usize, now_ms: u32) {
         let member = &mut self.members[index];
@@ -330,9 +416,15 @@ impl Room {
             .collect();
         let pvp = self.mode == RoomMode::Match;
         let mut player_hits: Vec<ActiveAttack> = Vec::new();
-        let Some(monsters) = &mut self.monsters else {
-            self.skill_shots.clear();
-            return;
+        // 몬스터가 없는 방(--match-monsters 0 등)에서도 플레이어는 맞아야 하므로 빈 필드로 돈다
+        let mut no_monsters;
+        let monsters = match &mut self.monsters {
+            Some(field) => field,
+            None => {
+                no_monsters = asc_game::monsters::MonsterField::new(None, 0, now_ms);
+                no_monsters.set_spawning(false);
+                &mut no_monsters
+            }
         };
         let mut events = std::mem::take(&mut self.monster_events);
         events.clear();

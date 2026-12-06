@@ -15,7 +15,7 @@
 
 namespace asc::proto
 {
-    inline constexpr std::uint16_t kVersion = 15;
+    inline constexpr std::uint16_t kVersion = 16;
     inline constexpr std::uint16_t kMaxPacketSize = 4096;
     inline constexpr std::size_t kNameLength = 32;     // UTF-8, 널 문자 포함
     inline constexpr std::uint8_t kMaxPracticePlayers = 3; // 연습 방 최대 인원
@@ -126,6 +126,7 @@ namespace asc::proto
         MonsterCharge = 4, // 폭주 망령 돌진(center에서 yaw 방향 직선, hitServerMs에 출발)
         Wave = 5,          // 플레이어 일반 검기(C_Attack). 몬스터를 친다
         HeavyWave = 6,     // 플레이어 충전 검기(C_Attack). charge 0~1
+        Arrow = 7,         // v16: 활 기본 공격(C_Attack). charge = 당긴 정도 0~1. S_AttackStart로 알릴 때 radius = 화살 속도(cm/s), halfAngle = 사거리(cm)
     };
 
     enum class HitResult : std::uint8_t

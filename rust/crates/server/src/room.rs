@@ -990,6 +990,11 @@ impl Room {
         self.cancel_revives_by(player_id, now_ms); // 공격하면 살리기가 끊긴다
         let kind = AttackKind::from_raw(packet.kind);
 
+        // 활 기본 공격(v16): 화살 투사체. 몬스터와 매치의 다른 팀 플레이어를 친다
+        if kind == Some(AttackKind::Arrow) {
+            self.bow_attack(index, yaw, packet.charge, now_ms);
+            return;
+        }
         // 검기(투사체)는 몬스터를 친다(두 모드 공통).
         if matches!(kind, Some(AttackKind::Wave | AttackKind::HeavyWave)) {
             if self.monsters.is_some() {
@@ -2835,6 +2840,70 @@ mod tests {
         fly(&mut room, now, now + 500);
         room.update_combat(now + 800);
         assert!((100.0 - player_hp(&room, 2) - skills_damage(16) * ARMOR5).abs() < 0.1, "arrow_hits_enemy_player: {}", player_hp(&room, 2));
+    }
+
+    #[test]
+    fn bow_arrow_hits_enemy_player_and_limits_draw_and_rate() {
+        // v16 활 기본 공격: 화살 하나가 날아가 다른 팀만 맞는다
+        let (mut room, now) = pvp_room(&[]);
+        place(&mut room, 2, 1200.0, -3000.0); // 적 12m 앞
+        place(&mut room, 3, 600.0, -2700.0); // 아군은 옆(길 밖)
+        let index = room.find(1).unwrap();
+        room.bow_attack(index, 0.0, 1.0, now);
+        assert_eq!(room.skill_shots.len(), 1, "arrow_spawned");
+        fly(&mut room, now, now + 1000);
+        room.update_combat(now + 1300);
+        assert!((100.0 - player_hp(&room, 2) - skills::ARROW_DAMAGE * ARMOR5).abs() < 0.1, "arrow_hits_enemy: {}", player_hp(&room, 2));
+        assert_eq!(player_hp(&room, 3), 100.0, "ally_untouched");
+        // 0.45초 안의 연사, 덜 당긴(0.25초 미만) 화살은 거부
+        room.bow_attack(index, 0.0, 1.0, now + 2000);
+        room.bow_attack(index, 0.0, 1.0, now + 2300);
+        assert_eq!(room.skill_shots.len(), 1, "too_fast_rejected");
+        // 직전 화살(+2000) 뒤 0.5초면 당긴 정도는 (500-250)/550 ≈ 0.45까지만 인정 → 가득 당긴 것보다 느리다
+        room.bow_attack(index, 0.0, 1.0, now + 2500);
+        assert_eq!(room.skill_shots.len(), 2);
+        let speed = room.skill_shots[1].speed_for_test();
+        assert!(speed < skills::ARROW_SPEED_MIN + (skills::ARROW_SPEED_MAX - skills::ARROW_SPEED_MIN) * 0.5, "draw_capped_by_interval: {speed}");
+        // 0.25초 미만으로 당긴 화살은 거부
+        room.bow_attack(index, 0.0, 0.2, now + 3500);
+        assert_eq!(room.skill_shots.len(), 2, "short_draw_rejected");
+    }
+
+    #[test]
+    fn projectiles_hit_players_in_room_without_monsters() {
+        // 몬스터를 끈 매치(--match-monsters 0)에서도 화살·스킬 투사체가 날아가 적을 맞힌다
+        let mut room = match_room();
+        assert!(room.monsters.is_none());
+        join(&mut room, 1, 1);
+        join(&mut room, 3, 2);
+        place(&mut room, 1, 0.0, -3000.0);
+        place(&mut room, 3, 1000.0, -3000.0);
+        let t0 = 1000;
+        let index = room.find(1).unwrap();
+        room.bow_attack(index, 0.0, 1.0, t0);
+        fly(&mut room, t0, t0 + 1000);
+        room.update_combat(t0 + 1300);
+        assert!(player_hp(&room, 3) < 100.0, "arrow_hits_without_monster_field: {}", player_hp(&room, 3));
+    }
+
+    #[test]
+    fn bow_arrow_hits_monster_and_stops_at_range() {
+        let (mut room, now) = skill_room(&[]);
+        let hp_of = |room: &Room, id: u16| room.monsters.as_ref().unwrap().monster(id).map(|m| m.hp);
+        let near = spawn(&mut room, 2, 1000.0, -3000.0);
+        let before = hp_of(&room, near);
+        let index = room.find(1).unwrap();
+        room.bow_attack(index, 0.0, 1.0, now);
+        fly(&mut room, now, now + 1000);
+        let after = hp_of(&room, near);
+        assert!(after.is_none() || after < before, "arrow_hits_monster: {before:?} -> {after:?}");
+        // 덜 당기면(0.46) 속도 약 1870, 사거리 약 20.6m: 27m 떨어진 몬스터는 맞지 않는다
+        let far = spawn(&mut room, 2, 2500.0, -2000.0);
+        let before = hp_of(&room, far);
+        let yaw = 1000.0f32.atan2(2500.0).to_degrees();
+        room.bow_attack(index, yaw, 0.46, now + 2000);
+        fly(&mut room, now + 2000, now + 5000);
+        assert_eq!(hp_of(&room, far), before, "short_draw_range_limited");
     }
 
     #[test]
