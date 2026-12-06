@@ -314,7 +314,7 @@ impl Room {
             let member = &self.members[index];
             let gate = self.layout.rift_gates.iter().position(|g| g.contains(member.position.x, member.position.y));
             let allowed = gate.is_some_and(|g| {
-                if member.dead || member.eliminated || member.rift_used || member.rift_gate.is_some() {
+                if !member.up() || member.eliminated || member.rift_used || member.rift_gate.is_some() {
                     return false;
                 }
                 let (owner, other) = (self.rift.gate_team[g], self.rift.gate_team[1 - g]);

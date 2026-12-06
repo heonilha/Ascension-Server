@@ -14,6 +14,7 @@ use crate::clock::server_time_ms;
 use crate::log;
 use crate::session::{Buffer, SessionHandle};
 mod buffs;
+mod downed;
 mod goblin;
 mod loadout;
 mod rift;
@@ -171,6 +172,10 @@ pub enum RoomCommand {
     Trait {
         player_id: u32,
         packet: CTraitSelect,
+    },
+    Revive {
+        player_id: u32,
+        packet: CRevive,
     },
     /// 시험용: 방 태스크를 패닉시킨다(패닉한 방의 정리를 시험한다)
     #[cfg(test)]
@@ -334,6 +339,10 @@ struct Member {
     /// 특성(v13, room/traits.rs): `TraitKind` 값과 스택. 한 판 동안 유지(죽으면 스택 절반)
     trait_kind: u8,
     trait_stacks: u8,
+    /// 기절(v15, room/downed.rs). 있으면 HP 0으로 기어가며 살리기를 기다린다
+    downed: Option<downed::Downed>,
+    /// 마지막으로 피해를 받은 시각(살리기 채널링 취소)
+    last_hurt_ms: u32,
 }
 
 struct ActiveAttack {
@@ -640,6 +649,7 @@ impl Room {
             RoomCommand::Interact { player_id, packet } => self.interact(player_id, &packet, server_time_ms()),
             RoomCommand::SkillCast { player_id, packet } => self.skill_cast(player_id, &packet, server_time_ms()),
             RoomCommand::Trait { player_id, packet } => self.trait_select(player_id, &packet),
+            RoomCommand::Revive { player_id, packet } => self.revive_command(player_id, &packet, server_time_ms()),
             #[cfg(test)]
             RoomCommand::Panic => panic!("시험용 패닉"),
         }
@@ -737,6 +747,8 @@ impl Room {
             interrupt_tag: 0,
             trait_kind: TraitKind::None.raw(),
             trait_stacks: 0,
+            downed: None,
+            last_hurt_ms: 0,
         };
 
         self.goblin.dirty = true; // 황금 고블린 상태를 새로 온 사람에게도
@@ -824,6 +836,7 @@ impl Room {
         let Some(index) = self.find(player_id) else { return };
         let member = self.members.remove(index);
         log!("방 {} 퇴장: {}", self.team_code, member.name);
+        self.cancel_revives_by(player_id, server_time_ms());
         if let Some(monsters) = self.monsters.as_mut() {
             monsters.set_damage_scale(player_id, 1.0);
         }
@@ -906,10 +919,11 @@ impl Room {
             log!("방 {} 회피 거부(경직·속박): {}", self.team_code, self.members[index].name);
             return;
         }
-        let member = &mut self.members[index];
-        if member.dead {
+        if self.members[index].dead || self.is_downed(index) {
             return;
         }
+        self.cancel_revives_by(player_id, arrival_ms); // 회피하면 살리기가 끊긴다
+        let member = &mut self.members[index];
 
         let press_ms = packet.press_server_ms;
         let allowed = allowed_rewind_ms(&self.rules, member.rtt_ms);
@@ -940,13 +954,14 @@ impl Room {
             return;
         }
         let Some(index) = self.find(player_id) else { return };
-        if self.members[index].dead {
-            return;
+        if self.members[index].dead || self.is_downed(index) {
+            return; // 기절 중에는 공격하지 못한다
         }
         let now_ms = server_time_ms();
         if self.stunned(index, now_ms) {
             return; // 경직 중에는 공격하지 못한다
         }
+        self.cancel_revives_by(player_id, now_ms); // 공격하면 살리기가 끊긴다
         let kind = AttackKind::from_raw(packet.kind);
 
         // 검기(투사체)는 몬스터를 친다(두 모드 공통).
@@ -1051,6 +1066,7 @@ impl Room {
         let player_id = self.members[index].player_id;
         let member = &mut self.members[index];
         member.dead = false;
+        member.downed = None;
         member.eliminated = false;
         member.respawn_at_ms = None;
         member.rift_gate = None;
@@ -1238,6 +1254,7 @@ impl Room {
                     self.apply_rift_zone_damage(now_ms);
                 }
                 self.update_rift(now_ms);
+                self.update_downed(now_ms); // 기절 시간·살리기
             }
             Stage::Ended { end_ms, .. } => {
                 if now_ms >= end_ms {
@@ -1313,8 +1330,8 @@ impl Room {
             let max_hp = self.max_hp_of(index, now_ms);
             let damage = max_hp * phase.damage_percent / 100.0; // 초당 최대 체력의 n%
             let member = &mut self.members[index];
-            if member.dead || member.rift_gate.is_some() || !match_rules::outside_zone(member.position.x, member.position.y, radius) {
-                continue; // 균열 안은 전투장 자기장(rift.rs)만 받는다
+            if member.dead || member.downed.is_some() || member.rift_gate.is_some() || !match_rules::outside_zone(member.position.x, member.position.y, radius) {
+                continue; // 균열 안은 전투장 자기장(rift.rs)만 받는다. 기절한 사람은 기절 시간이 2배로 준다(downed.rs)
             }
             member.hp = (member.hp - damage).max(0.0);
             let mut result = make::<SHitResult>();
@@ -1325,15 +1342,14 @@ impl Room {
             result.hp_after = member.hp;
             result.max_hp_after = max_hp;
             result.hit_server_ms = now_ms;
-            let died = member.hp <= 0.0;
-            if died {
-                member.dead = true;
-                log!("방 {} 자기장 사망: {}", self.team_code, member.name);
+            let zero = member.hp <= 0.0;
+            if zero {
+                log!("방 {} 자기장 HP 0: {}", self.team_code, member.name);
             }
             self.broadcast(buffer(&result));
-            if died {
+            // HP 0: 기절하거나(팀원이 서 있으면) 죽는다
+            if zero && self.hp_zero(index, DeathCause::Zone, 0, now_ms, false) {
                 died_teams.push(self.members[index].team);
-                self.on_death(index, DeathCause::Zone, 0, now_ms, false);
             }
         }
         if !died_teams.is_empty() {
@@ -1432,7 +1448,7 @@ impl Room {
         let players: Vec<MonsterPlayer> = self
             .members
             .iter()
-            .map(|m| MonsterPlayer { id: m.player_id, x: m.position.x, y: m.position.y, alive: !m.dead, zone: m.rift_gate.is_some() as u8 })
+            .map(|m| MonsterPlayer { id: m.player_id, x: m.position.x, y: m.position.y, alive: m.up(), zone: m.rift_gate.is_some() as u8 })
             .collect();
 
         let mut events = std::mem::take(&mut self.monster_events);
@@ -1688,6 +1704,7 @@ impl Room {
             result.result = HitResult::Hit.raw();
             // 보호막(스킬)이 먼저 받는다(자기장 피해는 따로라 흡수하지 않는다)
             let mut damage = attack.damage * taken;
+            member.last_hurt_ms = attack.hit_ms;
             if member.shield_hp > 0.0 && attack.hit_ms < member.shield_until_ms {
                 let absorbed = member.shield_hp.min(damage);
                 member.shield_hp -= absorbed;
@@ -1695,44 +1712,49 @@ impl Room {
                 log!("방 {} 보호막: {} {:.0} 흡수(남음 {:.0})", team_code, member.name, absorbed, member.shield_hp);
             }
             result.damage = damage;
-            member.hp = (member.hp - damage).max(0.0);
+            if member.downed.is_none() {
+                member.hp = (member.hp - damage).max(0.0); // 기절 중이면 확인 사살 피해로 센다(아래 hit_downed)
+            }
             member.last_combat_ms = Some(attack.hit_ms);
             log!("방 {} 판정: 공격 {} → {} 피격 {:.0} (HP {:.0})", team_code, attack.attack_id, member.name, attack.damage, member.hp);
         }
         result.hp_after = member.hp;
         result.max_hp_after = max_hp;
 
-        // 사망: 부활할 때까지(연습 방은 C_Respawn, 매치는 부활 대기 뒤) 몬스터가 노리지 않고 공격·회피를 받지 않는다.
-        let died = member.hp <= 0.0;
-        if died {
-            member.dead = true;
-            log!("방 {} 사망: {}", team_code, member.name);
-        }
+        // HP 0: 기절하거나(downed.rs) 죽는다. 죽으면 부활할 때까지 몬스터가 노리지 않고 공격·회피를 받지 않는다.
+        let was_downed = member.downed.is_some();
+        let hit = result.result == HitResult::Hit.raw();
+        let zero = hit && !was_downed && member.hp <= 0.0;
+        let hurt_id = member.player_id;
         self.broadcast(buffer(&result));
-        if result.result == HitResult::Hit.raw() {
+        if hit {
             self.mark_combat(attack.attacker_id, attack.hit_ms);
+            self.cancel_revives_by(hurt_id, attack.hit_ms); // 살리던 사람이 맞으면 끊긴다
             if attack.attacker_id != 0 {
                 self.lifesteal(attack.attacker_id, result.damage, attack.hit_ms); // 피의 갈증
             }
-            if !died {
+            if !zero && !was_downed {
                 self.apply_effects(index, attack, attack.hit_ms); // 경직·속박·둔화·밀쳐내기
             }
         }
-        if died {
-            let (cause, killer) = match attack.kind {
-                AttackKind::Slash => (DeathCause::Player, attack.attacker_id),
-                _ => (DeathCause::Monster, 0),
-            };
-            if cause == DeathCause::Player {
-                // 처치 경험치: 상대 레벨이 높을수록 많다
-                let victim_level = self.members[index].progress.level;
-                self.gain_trait_stack(killer, TraitKind::HumanSlayer); // 인간 학살자(균열 안 처치 포함)
-                if let Some(killer_index) = self.find(killer) {
-                    let xp = progression::player_kill_xp(self.members[killer_index].progress.level, victim_level);
-                    self.award_xp(killer, xp, ProgressReason::Player);
-                }
-            }
-            self.on_death(index, cause, killer, server_time_ms(), true);
+        let (cause, killer) = match attack.kind {
+            AttackKind::Slash => (DeathCause::Player, attack.attacker_id),
+            _ => (DeathCause::Monster, 0),
+        };
+        if hit && was_downed {
+            self.hit_downed(index, result.damage, cause, killer, server_time_ms()); // 확인 사살
+        } else if zero {
+            self.hp_zero(index, cause, killer, server_time_ms(), true);
+        }
+    }
+
+    /// 플레이어 처치 보상(죽는 순간, 기절 뒤 확인 사살·기절 시간 끝 포함): 경험치(상대 레벨이 높을수록 많다), 인간 학살자
+    fn reward_player_kill(&mut self, victim: usize, killer: u32) {
+        let victim_level = self.members[victim].progress.level;
+        self.gain_trait_stack(killer, TraitKind::HumanSlayer); // 인간 학살자(균열 안 처치 포함)
+        if let Some(killer_index) = self.find(killer) {
+            let xp = progression::player_kill_xp(self.members[killer_index].progress.level, victim_level);
+            self.award_xp(killer, xp, ProgressReason::Player);
         }
     }
 
@@ -2153,6 +2175,108 @@ mod tests {
         // 3라운드 뒤 축소(4000~4500ms) 중 사망도 마지막 부활 기회(500ms)
         kill(&mut room, 2, t0 + 4200);
         assert_eq!((member(&room, 2).respawn_at_ms, member(&room, 2).eliminated), (Some(t0 + 4700), false));
+    }
+
+    /// 팀 1(p1·p2) 대 팀 2(p3), 1라운드 진행 중. 시작 시각을 돌려준다
+    fn downed_room() -> (Room, u32) {
+        let mut room = match_room();
+        room.options.schedule.round_ms = [60_000; 4]; // 기절 시간(10초)보다 긴 라운드: 자기장이 줄지 않게
+        join(&mut room, 1, 1);
+        join(&mut room, 2, 1);
+        join(&mut room, 3, 2);
+        let t0 = start(&mut room, 0);
+        for id in 1..=3 {
+            place(&mut room, id, ZONE_CENTER.0 + id as f32 * 100.0, ZONE_CENTER.1); // 자기장 가운데, 서로 2m 안
+        }
+        (room, t0)
+    }
+
+    fn down(room: &mut Room, id: u32, killer: u32, now: u32) -> bool {
+        let index = room.find(id).unwrap();
+        room.members[index].hp = 0.0;
+        room.hp_zero(index, DeathCause::Player, killer, now, true)
+    }
+
+    fn revive_packet(target: u32, hold: u8) -> CRevive {
+        let mut p = make::<CRevive>();
+        p.target_id = target;
+        p.hold = hold;
+        p
+    }
+
+    #[test]
+    fn downed_player_crawls_and_teammate_revives_at_30_percent() {
+        let (mut room, t0) = downed_room();
+        assert!(!down(&mut room, 1, 3, t0 + 10), "teammate_up_so_downed_not_dead");
+        let m = member(&room, 1);
+        assert!(m.downed.is_some() && !m.dead && m.hp == 0.0);
+        // 기절: 이동 30%, 회피 불가
+        let mut input = InputCommand::zeroed();
+        input.move_x = 1.0;
+        input.flags = asc_movement::INPUT_DODGE;
+        let limited = status::limit_input(member(&room, 1), &input, t0 + 10);
+        assert!(({ limited.move_x } - 0.3).abs() < 1e-6 && limited.flags & asc_movement::INPUT_DODGE == 0);
+        // 적은 살릴 수 없고 팀원은 2m 안에서 4초
+        room.revive_command(3, &revive_packet(1, 1), t0 + 20);
+        assert!(member(&room, 1).downed.unwrap().reviver.is_none(), "enemy_cannot_revive");
+        room.revive_command(2, &revive_packet(1, 1), t0 + 20);
+        room.update_downed(t0 + 4019);
+        assert!(member(&room, 1).downed.is_some(), "not_yet_4s");
+        room.update_downed(t0 + 4020);
+        let m = member(&room, 1);
+        assert!(m.downed.is_none() && !m.dead && (m.hp - 30.0).abs() < 0.01, "revived_30_percent: {}", m.hp);
+        assert_eq!(member(&room, 3).progress.xp, 0, "no_kill_reward_for_downing");
+    }
+
+    #[test]
+    fn revive_breaks_when_reviver_is_hit_or_attacks() {
+        let (mut room, t0) = downed_room();
+        down(&mut room, 1, 3, t0);
+        room.revive_command(2, &revive_packet(1, 1), t0 + 10);
+        let reviver = room.find(2).unwrap();
+        room.members[reviver].last_hurt_ms = t0 + 500; // 살리는 중에 맞았다
+        room.update_downed(t0 + 600);
+        assert!(member(&room, 1).downed.unwrap().reviver.is_none(), "hit_breaks_revive");
+        room.revive_command(2, &revive_packet(1, 1), t0 + 700);
+        assert!(member(&room, 1).downed.unwrap().reviver.is_some());
+        room.revive_command(2, &revive_packet(1, 0), t0 + 800); // 손을 뗐다
+        assert!(member(&room, 1).downed.unwrap().reviver.is_none(), "release_cancels");
+        // 멀리서는 시작할 수 없다
+        place(&mut room, 2, 2000.0, 0.0);
+        room.revive_command(2, &revive_packet(1, 1), t0 + 900);
+        assert!(member(&room, 1).downed.unwrap().reviver.is_none(), "too_far");
+    }
+
+    #[test]
+    fn bleed_out_and_confirm_kill_give_the_kill_reward() {
+        let (mut room, t0) = downed_room();
+        down(&mut room, 1, 3, t0);
+        room.update_downed(t0 + 9_999);
+        assert!(member(&room, 1).downed.is_some());
+        room.update_downed(t0 + 10_000);
+        assert!(member(&room, 1).dead && member(&room, 1).downed.is_none(), "bled_out");
+        assert!(member(&room, 3).progress.xp > 0 || member(&room, 3).progress.level > 1, "downer_gets_reward");
+        // 확인 사살: 기절 중 피해 100
+        let (mut room, t0) = downed_room();
+        down(&mut room, 2, 3, t0);
+        let index = room.find(2).unwrap();
+        assert!(!room.hit_downed(index, 60.0, DeathCause::Player, 3, t0 + 100));
+        assert!(room.hit_downed(index, 40.0, DeathCause::Player, 3, t0 + 200), "finished_at_100");
+        assert!(member(&room, 2).dead);
+    }
+
+    #[test]
+    fn last_standing_teammate_falling_wipes_the_team() {
+        let (mut room, t0) = downed_room();
+        down(&mut room, 1, 3, t0);
+        assert!(down(&mut room, 2, 3, t0 + 50), "no_one_left_to_revive_so_dies");
+        assert!(member(&room, 1).dead && member(&room, 2).dead && member(&room, 1).downed.is_none(), "team_wiped");
+        // 기절 시간은 자기장 밖이면 2배로 준다
+        let (mut room, t0) = downed_room();
+        down(&mut room, 1, 3, t0);
+        place(&mut room, 1, 0.0, ZONE_RADIUS[0] + 1000.0);
+        room.update_downed(t0 + 5_000);
+        assert!(member(&room, 1).dead, "outside_zone_bleeds_twice_as_fast");
     }
 
     #[test]

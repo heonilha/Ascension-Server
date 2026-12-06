@@ -138,9 +138,10 @@ impl Room {
             log!("방 {} 스킬 거부: {} 스킬 {} ({:?})", room.team_code, room.members[index].name, number, result);
             room.reply_skill(index, number, result, yaw, 0, now_ms);
         };
-        if self.members[index].dead {
-            return reject(self, SkillCastResult::Dead);
+        if self.members[index].dead || self.is_downed(index) {
+            return reject(self, SkillCastResult::Dead); // 기절 중에도 스킬 불가
         }
+        self.cancel_revives_by(player_id, now_ms); // 스킬을 쓰면 살리기가 끊긴다
         let Some(def) = skills::find(number) else { return reject(self, SkillCastResult::NotLearned) };
         let Some(learned) = self.members[index].loadout.slots.iter().flatten().find(|s| s.number == number).copied() else {
             return reject(self, SkillCastResult::NotLearned);
@@ -288,7 +289,7 @@ impl Room {
         for i in 0..self.members.len() {
             let max = self.max_hp_of(i, now_ms);
             let m = &mut self.members[i];
-            if m.dead || m.team != team || m.rift_gate.is_some() != zone || (m.position.x - cx).hypot(m.position.y - cy) > radius {
+            if !m.up() || m.team != team || m.rift_gate.is_some() != zone || (m.position.x - cx).hypot(m.position.y - cy) > radius {
                 continue;
             }
             let before = m.hp;

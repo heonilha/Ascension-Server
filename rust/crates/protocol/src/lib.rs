@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(not(target_endian = "little"))]
 compile_error!("프로토콜은 리틀 엔디언 전용이다.");
 
-pub const VERSION: u16 = 14;
+pub const VERSION: u16 = 15;
 pub const MAX_PACKET_SIZE: u16 = 4096;
 /// UTF-8, 널 문자 포함
 pub const NAME_LENGTH: usize = 32;
@@ -103,6 +103,17 @@ wire_enum! {
         SSkillCast = 36,
         SPlayerStatus = 37,
         CTraitSelect = 38,
+        SDownedState = 39,
+        CRevive = 40,
+    }
+}
+
+wire_enum! {
+    /// 기절 단계(`SDownedState`, v15)
+    DownedPhase: u8 {
+        Up = 0,
+        Downed = 1,
+        Reviving = 2,
     }
 }
 
@@ -863,6 +874,28 @@ packet! {
 }
 
 packet! {
+    /// 기절·살리기 상태(v15). 바뀔 때와 기절 중 0.5초마다 방 전체에 보낸다
+    SDownedState [29] {
+        player_id: u32,
+        /// `DownedPhase` 값
+        phase: u8,
+        bleed_left_ms: u32,
+        reviver_id: u32,
+        revive_progress: f32,
+        finish_left: f32,
+        attacker_id: u32,
+    }
+}
+
+packet! {
+    /// 기절한 팀원 살리기 시작(hold 1)·취소(0) (v15)
+    CRevive [9] {
+        target_id: u32,
+        hold: u8,
+    }
+}
+
+packet! {
     /// 특성 고르기(v13). 결과는 `SPlayerProgress`(reason Trait)
     CTraitSelect [5] {
         /// `TraitKind` 값
@@ -1087,7 +1120,8 @@ mod tests {
     #[test]
     fn unknown_enum_values_are_rejected() {
         assert_eq!(PacketId::from_raw(7), None);
-        assert_eq!(PacketId::from_raw(39), None);
+        assert_eq!(PacketId::from_raw(41), None);
+        assert_eq!(DownedPhase::from_raw(3), None);
         assert_eq!(TraitKind::from_raw(3), None);
         assert_eq!(SkillCastResult::from_raw(7), None);
         assert_eq!(StatusKind::from_raw(5), None);

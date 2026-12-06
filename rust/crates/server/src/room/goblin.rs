@@ -159,7 +159,7 @@ impl Room {
         }
         let Some(index) = self.find(player_id) else { return };
         let member = &self.members[index];
-        if member.dead || member.rift_gate.is_some() || self.goblin.channels.iter().any(|c| c.0 == player_id) {
+        if !member.up() || member.rift_gate.is_some() || self.goblin.channels.iter().any(|c| c.0 == player_id) {
             return;
         }
         let (fx, fy) = self.goblin.footprint;

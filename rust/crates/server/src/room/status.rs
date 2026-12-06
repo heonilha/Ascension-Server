@@ -61,6 +61,18 @@ fn later(a: u32, b: u32) -> u32 {
 /// 상태이상에 맞게 이동 입력을 줄인다(서버 권한). 클라이언트도 같은 계산으로 예측한다.
 pub(super) fn limit_input(member: &Member, command: &InputCommand, now_ms: u32) -> InputCommand {
     let mut out = *command;
+    if member.downed.is_some() {
+        // 기절(v15): 기어가기(입력 30%), 회피 불가. 클라이언트도 S_DownedState를 받아 같은 제한으로 예측한다
+        out.flags &= !INPUT_DODGE;
+        let (x, y) = ({ out.move_x }, { out.move_y });
+        let length = (x * x + y * y).sqrt();
+        let cap = super::downed::DOWNED_MOVE;
+        if length.is_finite() && length > cap {
+            out.move_x = x * cap / length;
+            out.move_y = y * cap / length;
+        }
+        return out;
+    }
     if active(member.stun_until_ms, now_ms) || active(member.root_until_ms, now_ms) {
         out.move_x = 0.0;
         out.move_y = 0.0;

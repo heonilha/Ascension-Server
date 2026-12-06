@@ -15,7 +15,7 @@
 
 namespace asc::proto
 {
-    inline constexpr std::uint16_t kVersion = 14;
+    inline constexpr std::uint16_t kVersion = 15;
     inline constexpr std::uint16_t kMaxPacketSize = 4096;
     inline constexpr std::size_t kNameLength = 32;     // UTF-8, 널 문자 포함
     inline constexpr std::uint8_t kMaxPracticePlayers = 3; // 연습 방 최대 인원
@@ -70,6 +70,16 @@ namespace asc::proto
         S_SkillCast = 36,    // v10: 스킬 사용 결과(방 전체)
         S_PlayerStatus = 37, // v12: 플레이어 상태이상(경직·속박·둔화·밀쳐내기)
         C_TraitSelect = 38,  // v13: 특성(패시브) 고르기
+        S_DownedState = 39,  // v15: 기절·살리기 상태(방 전체)
+        C_Revive = 40,       // v15: 기절한 팀원 살리기 시작·취소
+    };
+
+    // v15: 기절 단계(S_DownedState)
+    enum class DownedPhase : std::uint8_t
+    {
+        Up = 0,       // 기절 아님(살아났거나 죽었다. 죽음은 S_PlayerDied로 따로 알린다)
+        Downed = 1,   // 기절: 느리게 기어감, 공격·스킬·회피 불가
+        Reviving = 2, // 기절 + 팀원이 살리는 중
     };
 
     // v13: 특성(패시브). 한 판에 하나. 처치하면 스택이 쌓이고 죽으면 절반을 잃는다.
@@ -681,6 +691,30 @@ namespace asc::proto
         TraitKind traitKind;
     };
 
+    // v15: 기절·살리기(기획 12.05 D-17). 매치 1~4라운드 진행 중, 균열 밖에서 HP가 0이 되면 바로 죽지 않고 기절한다.
+    // 기절 시간(1~3라운드 10초, 4라운드 15초)이 끝나거나 추가 피해(확인 사살)를 finishLeft만큼 받으면 죽는다(S_PlayerDied).
+    // 자기장 밖이면 기절 시간이 2배로 빨리 준다. 팀원이 2m 안에서 4초 살리면 최대 체력 30%로 일어난다(살리는 사람이 맞으면 취소).
+    // 팀 전원이 기절·사망이면 기절한 팀원도 모두 죽는다(전멸). 바뀔 때와 기절 중 0.5초마다 방 전체에 보낸다.
+    struct S_DownedState
+    {
+        PacketHeader header;
+        std::uint32_t playerId;
+        DownedPhase phase;
+        std::uint32_t bleedLeftMs;   // 기절이 끝나 죽을 때까지 남은 시간(자기장 밖이면 2배로 준다)
+        std::uint32_t reviverId;     // 살리는 팀원(0 = 없음)
+        float reviveProgress;        // 살리기 진행 0~1
+        float finishLeft;            // 확인 사살까지 남은 피해
+        std::uint32_t attackerId;    // 기절시킨 플레이어(0 = 몬스터·자기장)
+    };
+
+    // v15: 기절한 팀원 살리기. hold 1 = 시작(계속 누르는 중), 0 = 취소. 서버가 거리·팀·상태를 확인한다.
+    struct C_Revive
+    {
+        PacketHeader header;
+        std::uint32_t targetId;
+        std::uint8_t hold;
+    };
+
     struct SkillSlot
     {
         std::uint8_t skillNumber; // 0 = 빈 칸
@@ -766,6 +800,8 @@ namespace asc::proto
     static_assert(sizeof(S_SkillCast) == 34);
     static_assert(sizeof(S_PlayerStatus) == 25);
     static_assert(sizeof(C_TraitSelect) == 5);
+    static_assert(sizeof(S_DownedState) == 29);
+    static_assert(sizeof(C_Revive) == 9);
 
     // 패킷 타입 → PacketId
     template <class T> struct IdOf;
