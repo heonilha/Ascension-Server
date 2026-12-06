@@ -84,7 +84,7 @@ impl Room {
                 packet.attacker_id = d.attacker_id;
                 if let Some((reviver, start)) = d.reviver {
                     packet.reviver_id = reviver;
-                    packet.revive_progress = (now_ms.wrapping_sub(start) as f32 / REVIVE_MS as f32).clamp(0.0, 1.0);
+                    packet.revive_progress = (since(now_ms, start) as f32 / REVIVE_MS as f32).clamp(0.0, 1.0);
                 }
             }
             None => packet.phase = DownedPhase::Up.raw(),
@@ -224,10 +224,11 @@ impl Room {
             }
             let Some(mut d) = self.members[index].downed else { continue };
             let (x, y) = (self.members[index].position.x, self.members[index].position.y);
-            let elapsed = now_ms.wrapping_sub(d.last_ms) as f32;
+            // 명중 판정 시각(되감기)이 방 시계보다 조금 뒤일 수 있다: 거꾸로 간 시간은 0으로 본다(u32 뺄셈이 넘쳐 즉사하던 문제)
+            let elapsed = since(now_ms, d.last_ms) as f32;
             let rate = if match_rules::outside_zone(x, y, radius) { 2.0 } else { 1.0 };
             d.bleed_left_ms -= elapsed * rate;
-            d.last_ms = now_ms;
+            d.last_ms = d.last_ms.max(now_ms);
             let mut changed = false;
             if let Some((reviver_id, start)) = d.reviver {
                 let keep = self.find(reviver_id).is_some_and(|r| {
@@ -238,7 +239,7 @@ impl Room {
                     d.reviver = None;
                     changed = true;
                     log!("방 {} 살리기 끊김: {}", self.team_code, self.members[index].name);
-                } else if now_ms.wrapping_sub(start) >= REVIVE_MS {
+                } else if since(now_ms, start) >= REVIVE_MS {
                     self.members[index].downed = None;
                     self.stand_up(index, reviver_id, now_ms);
                     continue;
@@ -274,6 +275,11 @@ impl Room {
     }
 }
 
+/// `earlier`부터 `now`까지 지난 ms. `earlier`가 더 뒤면 0(서로 다른 시각 출처를 섞어도 넘치지 않게)
+fn since(now: u32, earlier: u32) -> u32 {
+    (now.wrapping_sub(earlier) as i32).max(0) as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,3 +290,4 @@ mod tests {
         assert!((REVIVE_HP_RATIO - 0.3).abs() < 1e-6 && (DOWNED_MOVE - 0.3).abs() < 1e-6);
     }
 }
+

@@ -2228,6 +2228,17 @@ mod tests {
     }
 
     #[test]
+    fn downed_survives_hit_time_slightly_after_room_clock() {
+        // 명중 판정 시각이 방 시계보다 50ms 뒤여도 기절 시간이 넘쳐 바로 죽지 않는다(실제 클라이언트 시험에서 발견)
+        let (mut room, t0) = downed_room();
+        assert!(!down(&mut room, 1, 3, t0 + 1050));
+        room.update_downed(t0 + 1000);
+        room.update_downed(t0 + 1100);
+        let d = member(&room, 1).downed.expect("still_downed");
+        assert!(!member(&room, 1).dead && d.bleed_left_ms > 9000.0, "bleed_left={}", d.bleed_left_ms);
+    }
+
+    #[test]
     fn monster_xp_shared_with_near_standing_teammates() {
         let (mut room, t0) = downed_room();
         join(&mut room, 4, 1);
