@@ -841,6 +841,8 @@ namespace asc::proto
     template <> struct IdOf<S_SkillCast> { static constexpr PacketId value = PacketId::S_SkillCast; };
     template <> struct IdOf<S_PlayerStatus> { static constexpr PacketId value = PacketId::S_PlayerStatus; };
     template <> struct IdOf<C_TraitSelect> { static constexpr PacketId value = PacketId::C_TraitSelect; };
+    template <> struct IdOf<S_DownedState> { static constexpr PacketId value = PacketId::S_DownedState; };
+    template <> struct IdOf<C_Revive> { static constexpr PacketId value = PacketId::C_Revive; };
 
     // 헤더가 채워진 빈 패킷을 만든다. 예: auto p = Make<C_Login>();
     template <class T>
