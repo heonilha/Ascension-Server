@@ -358,7 +358,7 @@ namespace
             }
             if (options_.burst)
             {
-                // 회피 1회 = 39틱, 재사용 58틱 → 초당 최대 약 1.03회
+                // 재사용 대기(v14 298틱 ≈ 5초)마다 최대 1회. 시나리오는 12초로 돌려 2회 이상을 본다
                 const float maxDodges = elapsed * move::kTickRate / move::kDodgeCooldownTicks + 1.f;
                 std::println("bot-{} 회피 연타: 서버 회피 {}회 (허용 최대 {:.1f})", index_, stats_.serverDodges, maxDodges);
                 if (stats_.serverDodges < 2 || stats_.serverDodges > maxDodges) ok = false, problems += " 회피 재사용 대기 위반";
