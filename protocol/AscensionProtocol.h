@@ -15,7 +15,7 @@
 
 namespace asc::proto
 {
-    inline constexpr std::uint16_t kVersion = 17;
+    inline constexpr std::uint16_t kVersion = 18;
     inline constexpr std::uint16_t kMaxPacketSize = 4096;
     inline constexpr std::size_t kNameLength = 32;     // UTF-8, 널 문자 포함
     inline constexpr std::uint8_t kMaxPracticePlayers = 3; // 연습 방 최대 인원
@@ -72,6 +72,8 @@ namespace asc::proto
         C_TraitSelect = 38,  // v13: 특성(패시브) 고르기
         S_DownedState = 39,  // v15: 기절·살리기 상태(방 전체)
         C_Revive = 40,       // v15: 기절한 팀원 살리기 시작·취소
+        C_Meditate = 41,     // v18: 명상 시작·그만
+        S_Meditate = 42,     // v18: 명상 상태(방 전체)
     };
 
     // v15: 기절 단계(S_DownedState)
@@ -717,6 +719,22 @@ namespace asc::proto
         std::uint8_t hold;
     };
 
+    // v18: 명상(기획 12.05 G6, T6). hold 1 = 시작(누르고 있는 중), 0 = 그만. 비전투(공격·피격 뒤 5초)에서만, 초당 최대 체력 5% 회복
+    struct C_Meditate
+    {
+        PacketHeader header;
+        std::uint8_t hold;
+    };
+
+    // v18: 명상이 시작·끝났다. reason: 0 시작/손을 뗌, 1 전투 중(5초 안), 2 자기장 밖, 3 움직이거나 행동함, 4 맞음, 5 체력이 가득, 6 쓸 수 없는 상태(죽음·기절·균열)
+    struct S_Meditate
+    {
+        PacketHeader header;
+        std::uint32_t playerId;
+        std::uint8_t active;
+        std::uint8_t reason;
+    };
+
     struct SkillSlot
     {
         std::uint8_t skillNumber; // 0 = 빈 칸
@@ -805,6 +823,8 @@ namespace asc::proto
     static_assert(sizeof(C_TraitSelect) == 5);
     static_assert(sizeof(S_DownedState) == 29);
     static_assert(sizeof(C_Revive) == 9);
+    static_assert(sizeof(C_Meditate) == 5);
+    static_assert(sizeof(S_Meditate) == 10);
 
     // 패킷 타입 → PacketId
     template <class T> struct IdOf;
@@ -846,6 +866,8 @@ namespace asc::proto
     template <> struct IdOf<C_TraitSelect> { static constexpr PacketId value = PacketId::C_TraitSelect; };
     template <> struct IdOf<S_DownedState> { static constexpr PacketId value = PacketId::S_DownedState; };
     template <> struct IdOf<C_Revive> { static constexpr PacketId value = PacketId::C_Revive; };
+    template <> struct IdOf<C_Meditate> { static constexpr PacketId value = PacketId::C_Meditate; };
+    template <> struct IdOf<S_Meditate> { static constexpr PacketId value = PacketId::S_Meditate; };
 
     // 헤더가 채워진 빈 패킷을 만든다. 예: auto p = Make<C_Login>();
     template <class T>

@@ -17,6 +17,7 @@ mod buffs;
 mod downed;
 mod goblin;
 mod loadout;
+mod meditate;
 mod rift;
 mod skills;
 mod status;
@@ -179,6 +180,10 @@ pub enum RoomCommand {
     Revive {
         player_id: u32,
         packet: CRevive,
+    },
+    Meditate {
+        player_id: u32,
+        packet: CMeditate,
     },
     /// 시험용: 방 태스크를 패닉시킨다(패닉한 방의 정리를 시험한다)
     #[cfg(test)]
@@ -344,6 +349,8 @@ struct Member {
     trait_stacks: u8,
     /// 기절(v15, room/downed.rs). 있으면 HP 0으로 기어가며 살리기를 기다린다
     downed: Option<downed::Downed>,
+    /// v18 명상 중
+    meditation: Option<meditate::Meditation>,
     /// 마지막으로 피해를 받은 시각(살리기 채널링 취소)
     last_hurt_ms: u32,
 }
@@ -653,6 +660,7 @@ impl Room {
             RoomCommand::SkillCast { player_id, packet } => self.skill_cast(player_id, &packet, server_time_ms()),
             RoomCommand::Trait { player_id, packet } => self.trait_select(player_id, &packet),
             RoomCommand::Revive { player_id, packet } => self.revive_command(player_id, &packet, server_time_ms()),
+            RoomCommand::Meditate { player_id, packet } => self.meditate_command(player_id, &packet, server_time_ms()),
             #[cfg(test)]
             RoomCommand::Panic => panic!("시험용 패닉"),
         }
@@ -751,6 +759,7 @@ impl Room {
             trait_kind: TraitKind::None.raw(),
             trait_stacks: 0,
             downed: None,
+            meditation: None,
             last_hurt_ms: 0,
         };
 
@@ -879,6 +888,12 @@ impl Room {
     fn input(&mut self, player_id: u32, packet: &CInput, commands: &[InputCommand]) {
         let Some(index) = self.find(player_id) else { return };
         let status_ms = server_time_ms();
+        // v18 명상: 이동 입력이나 회피가 들어오면 끝난다
+        if self.members[index].meditation.is_some()
+            && commands.iter().any(|c| { c.move_x }.hypot(c.move_y) > meditate::MEDITATE_MOVE_DEADZONE || c.flags & asc_movement::INPUT_DODGE != 0)
+        {
+            self.meditation_interrupted(player_id, status_ms);
+        }
         let member = &mut self.members[index];
 
         // 처리권: 실제 시간만큼 쌓인다. 입력을 더 빨리 보내도(속도 조작) 초당 약 62틱(60 × 1.03) 넘게 움직일 수 없다.
@@ -949,6 +964,7 @@ impl Room {
             return;
         }
         self.cancel_revives_by(player_id, arrival_ms); // 회피하면 살리기가 끊긴다
+        self.meditation_interrupted(player_id, arrival_ms);
         let member = &mut self.members[index];
 
         let press_ms = packet.press_server_ms;
@@ -988,6 +1004,7 @@ impl Room {
             return; // 경직 중에는 공격하지 못한다
         }
         self.cancel_revives_by(player_id, now_ms); // 공격하면 살리기가 끊긴다
+        self.meditation_interrupted(player_id, now_ms);
         let kind = AttackKind::from_raw(packet.kind);
 
         // 활 기본 공격(v16): 화살 투사체. 몬스터와 매치의 다른 팀 플레이어를 친다
@@ -1817,6 +1834,7 @@ impl Room {
         self.sync_crit(); // v17: 스탯(민첩·힘)에 맞춘 치명타를 몬스터 판정에 알린다
         self.update_monsters(now_ms, dt); // 몬스터가 새 공격을 예고한 뒤
         self.update_skill_shots(now_ms, dt); // 스킬 투사체
+        self.update_meditation(now_ms); // v18 명상 회복
         self.update_buffs(now_ms); // 거대화 끝
         self.update_combat(now_ms); // 명중 시각이 지난 공격을 판정한다
         if self.mode == RoomMode::Match {
@@ -2910,6 +2928,55 @@ mod tests {
         let shots = room.skill_shots.len();
         room.bow_attack(index, 180.0, 0.5, now + 5250);
         assert_eq!(room.skill_shots.len(), shots + 1, "fast_dex_arrow_interval");
+    }
+
+    fn meditate(room: &mut Room, id: u32, hold: u8, now: u32) {
+        let mut p = make::<CMeditate>();
+        p.hold = hold;
+        room.meditate_command(id, &p, now);
+    }
+
+    #[test]
+    fn meditation_heals_out_of_combat_and_stops_on_move_hit_or_full() {
+        let mut room = match_room();
+        join(&mut room, 1, 1);
+        let index = room.find(1).unwrap();
+        room.members[index].hp = 50.0;
+        // 초당 최대 체력 5%: 2초면 +10
+        meditate(&mut room, 1, 1, 1000);
+        assert!(room.members[index].meditation.is_some(), "starts_out_of_combat");
+        room.update_meditation(2000);
+        room.update_meditation(3000);
+        assert!((room.members[index].hp - 60.0).abs() < 0.01, "heals_5_percent_per_second: {}", room.members[index].hp);
+        // 움직이면 끝
+        let mut input = make::<CInput>();
+        input.count = 1;
+        let mut command: InputCommand = bytemuck::Zeroable::zeroed();
+        command.move_x = 1.0;
+        room.input(1, &input, &[command]);
+        assert!(room.members[index].meditation.is_none(), "move_cancels");
+        // 전투 중(5초 안에 공격·피격)에는 시작하지 못한다
+        room.members[index].last_combat_ms = Some(9000);
+        meditate(&mut room, 1, 1, 10_000);
+        assert!(room.members[index].meditation.is_none(), "blocked_in_combat");
+        meditate(&mut room, 1, 1, 14_100);
+        assert!(room.members[index].meditation.is_some(), "ok_after_5s");
+        // 맞으면 끝(판정이 last_hurt_ms·last_combat_ms를 남긴다)
+        room.members[index].last_hurt_ms = 15_000;
+        room.members[index].last_combat_ms = Some(15_000);
+        room.update_meditation(15_050);
+        assert!(room.members[index].meditation.is_none(), "hit_cancels");
+        // 가득 차면 끝
+        room.members[index].hp = 99.0;
+        meditate(&mut room, 1, 1, 30_000);
+        room.update_meditation(31_000);
+        assert_eq!(room.members[index].hp, 100.0);
+        assert!(room.members[index].meditation.is_none(), "stops_when_full");
+        // 손을 떼면 끝
+        room.members[index].hp = 50.0;
+        meditate(&mut room, 1, 1, 40_000);
+        meditate(&mut room, 1, 0, 40_100);
+        assert!(room.members[index].meditation.is_none(), "release_stops");
     }
 
     #[test]

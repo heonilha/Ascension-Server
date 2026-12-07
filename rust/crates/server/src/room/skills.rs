@@ -233,6 +233,7 @@ impl Room {
             return reject(self, SkillCastResult::Dead); // 기절 중에도 스킬 불가
         }
         self.cancel_revives_by(player_id, now_ms); // 스킬을 쓰면 살리기가 끊긴다
+        self.meditation_interrupted(player_id, now_ms);
         let Some(def) = skills::find(number) else { return reject(self, SkillCastResult::NotLearned) };
         let Some(learned) = self.members[index].loadout.slots.iter().flatten().find(|s| s.number == number).copied() else {
             return reject(self, SkillCastResult::NotLearned);

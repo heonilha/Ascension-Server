@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(not(target_endian = "little"))]
 compile_error!("프로토콜은 리틀 엔디언 전용이다.");
 
-pub const VERSION: u16 = 17;
+pub const VERSION: u16 = 18;
 pub const MAX_PACKET_SIZE: u16 = 4096;
 /// UTF-8, 널 문자 포함
 pub const NAME_LENGTH: usize = 32;
@@ -105,6 +105,8 @@ wire_enum! {
         CTraitSelect = 38,
         SDownedState = 39,
         CRevive = 40,
+        CMeditate = 41,
+        SMeditate = 42,
     }
 }
 
@@ -900,6 +902,22 @@ packet! {
 }
 
 packet! {
+    /// v18: 명상 시작(1)·그만(0)
+    CMeditate [5] {
+        hold: u8,
+    }
+}
+
+packet! {
+    /// v18: 명상 상태. reason 0 시작/손을 뗌, 1 전투 중, 2 자기장 밖, 3 움직임·행동, 4 맞음, 5 체력 가득, 6 쓸 수 없는 상태
+    SMeditate [10] {
+        player_id: u32,
+        active: u8,
+        reason: u8,
+    }
+}
+
+packet! {
     /// 특성 고르기(v13). 결과는 `SPlayerProgress`(reason Trait)
     CTraitSelect [5] {
         /// `TraitKind` 값
@@ -1126,7 +1144,7 @@ mod tests {
     #[test]
     fn unknown_enum_values_are_rejected() {
         assert_eq!(PacketId::from_raw(7), None);
-        assert_eq!(PacketId::from_raw(41), None);
+        assert_eq!(PacketId::from_raw(43), None);
         assert_eq!(DownedPhase::from_raw(3), None);
         assert_eq!(TraitKind::from_raw(3), None);
         assert_eq!(SkillCastResult::from_raw(7), None);
