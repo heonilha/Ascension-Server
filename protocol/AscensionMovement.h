@@ -63,7 +63,15 @@ namespace asc::move
         float moveX = 0.f, moveY = 0.f; // 월드 좌표 이동 방향, 길이 1 이하
         std::uint8_t flags = 0;
         float dodgeX = 0.f, dodgeY = 0.f; // 회피 방향(flags에 kInputDodge일 때)
+        // v19 이동 속도 배율(민첩, SpeedScaleFor). 패킷에는 없다: 서버와 클라이언트가 각자 같은 스탯으로 계산한다
+        float speedScale = 1.f;
     };
+
+    // v19(기획 12.05 G13): 민첩 1당 이동 속도 +0.2%. 시작 민첩 5가 기준(1배)이고 최대 1.5배
+    inline float SpeedScaleFor(int agility)
+    {
+        return std::clamp(1.f + static_cast<float>(agility - 5) * 0.002f, 1.f, 1.5f);
+    }
 
     struct State
     {
@@ -245,7 +253,8 @@ namespace asc::move
             if (length > 1e-3f)
             {
                 // 목표 속도로 가속(최대 kAcceleration)
-                const float dx = mx * kRunSpeed - s.vx, dy = my * kRunSpeed - s.vy;
+                const float run = kRunSpeed * (std::isfinite(input.speedScale) ? std::clamp(input.speedScale, 1.f, 1.5f) : 1.f);
+                const float dx = mx * run - s.vx, dy = my * run - s.vy;
                 const float dv = std::sqrt(dx * dx + dy * dy), maxDv = kAcceleration * kTick;
                 const float scale = dv > maxDv ? maxDv / dv : 1.f;
                 s.vx += dx * scale;

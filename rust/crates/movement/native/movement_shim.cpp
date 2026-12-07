@@ -138,6 +138,23 @@ extern "C"
         *state = move::ToProto(s);
     }
 
+    // v19: 이동 속도 배율(민첩)을 넣어 1틱 진행
+    void asc_move_step_scaled(proto::MoveSimState* state, const proto::InputCommand* input, const AscWorld* world, float speedScale) noexcept
+    {
+        move::State s = move::FromProto(*state);
+        move::Input in;
+        in.moveX = input->moveX;
+        in.moveY = input->moveY;
+        in.flags = input->flags;
+        in.dodgeX = input->dodgeX;
+        in.dodgeY = input->dodgeY;
+        in.speedScale = speedScale;
+        move::Step(s, in, world->world);
+        *state = move::ToProto(s);
+    }
+
+    float asc_move_speed_scale(int agility) noexcept { return move::SpeedScaleFor(agility); }
+
     void asc_move_constants(AscMoveConstants* out) noexcept
     {
         out->tickRate = move::kTickRate;

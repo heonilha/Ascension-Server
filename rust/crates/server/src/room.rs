@@ -920,7 +920,8 @@ impl Room {
             }
             member.input_credits -= 1.0;
             let command = status::limit_input(member, command, status_ms); // 경직·속박·둔화
-            asc_movement::step(&mut member.sim, &command, world);
+            // v19 이동 속도: 민첩(스탯 1번)만큼. 클라이언트 예측도 같은 배율을 쓴다
+            asc_movement::step_scaled(&mut member.sim, &command, world, asc_movement::speed_scale_for(member.loadout.stats[1] as i32));
         }
         if self.options.map.is_none() {
             // 지형을 끈 시험 실행: 맵 범위만 지킨다

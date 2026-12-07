@@ -75,6 +75,8 @@ mod ffi {
         pub fn asc_world_obstacle(world: *const AscWorld, index: usize, out: *mut ObstacleView) -> i32;
         pub fn asc_world_signed_distance(world: *const AscWorld, index: usize, x: f32, y: f32, outward: *mut f32) -> f32;
         pub fn asc_move_step(state: *mut MoveSimState, input: *const InputCommand, world: *const AscWorld);
+        pub fn asc_move_step_scaled(state: *mut MoveSimState, input: *const InputCommand, world: *const AscWorld, speed_scale: f32);
+        pub fn asc_move_speed_scale(agility: i32) -> f32;
         #[cfg(test)]
         pub fn asc_move_constants(out: *mut Constants);
     }
@@ -192,6 +194,18 @@ pub fn step(state: &mut MoveSimState, input: &InputCommand, world: &World) {
     unsafe { ffi::asc_move_step(state, input, world.raw.as_ptr()) }
 }
 
+/// v19: 이동 속도 배율(`speed_scale_for`)을 넣어 1틱 진행. 배율 1이면 `step`과 같다.
+pub fn step_scaled(state: &mut MoveSimState, input: &InputCommand, world: &World, speed_scale: f32) {
+    // SAFETY: step과 같다.
+    unsafe { ffi::asc_move_step_scaled(state, input, world.raw.as_ptr(), speed_scale) }
+}
+
+/// v19: 민첩 1당 이동 속도 +0.2%(민첩 5가 1배, 최대 1.5배). 계산은 C++ 원본(`move::SpeedScaleFor`)이 한다
+pub fn speed_scale_for(agility: i32) -> f32 {
+    // SAFETY: 값만 주고받는다.
+    unsafe { ffi::asc_move_speed_scale(agility) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,6 +230,34 @@ mod tests {
         assert_eq!(c.dodge_distance, DODGE_DISTANCE);
         assert_eq!(c.input_dodge, INPUT_DODGE);
         assert_eq!(c.protocol_version, asc_protocol::VERSION);
+    }
+
+    #[test]
+    fn speed_scale_by_agility() {
+        // 민첩 5 = 기준 1배(배율 1이면 step과 비트까지 같다), 105 = 1.2배, 상한 1.5배
+        assert_eq!(speed_scale_for(5), 1.0);
+        assert!((speed_scale_for(105) - 1.2).abs() < 1e-6);
+        assert_eq!(speed_scale_for(1000), 1.5);
+        assert_eq!(speed_scale_for(0), 1.0);
+        let world = World::parse("version 1
+obstacle Far 1 0.0 300.0 4 -90000.0 -90100.0 -89900.0 -90100.0 -89900.0 -89900.0 -90000.0 -89900.0
+").unwrap(); // 멀리 있는 상자 하나(빈 지형은 읽지 않는다)
+        let input = InputCommand { move_x: 1.0, move_y: 0.0, flags: 0, dodge_x: 0.0, dodge_y: 0.0 };
+        let zero = MoveSimState { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, dodge_tick: 0, cooldown: 0, dodge_x: 0.0, dodge_y: 0.0 };
+        let (mut a, mut b, mut fast) = (zero, zero, zero);
+        for _ in 0..120 {
+            step(&mut a, &input, &world);
+            step_scaled(&mut b, &input, &world, 1.0);
+            step_scaled(&mut fast, &input, &world, speed_scale_for(105));
+        }
+        assert_eq!(({ a.x }.to_bits(), { a.vx }.to_bits()), ({ b.x }.to_bits(), { b.vx }.to_bits()));
+        assert!((({ fast.vx }) - RUN_SPEED * 1.2).abs() < 0.01, "fast_top_speed: {}", { fast.vx });
+        // 배율을 넘기거나 이상한 값이면 1~1.5로 막는다
+        let mut cheat = zero;
+        for _ in 0..120 {
+            step_scaled(&mut cheat, &input, &world, 9.0);
+        }
+        assert!(({ cheat.vx } - RUN_SPEED * 1.5).abs() < 0.01);
     }
 
     #[test]
