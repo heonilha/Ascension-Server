@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(not(target_endian = "little"))]
 compile_error!("프로토콜은 리틀 엔디언 전용이다.");
 
-pub const VERSION: u16 = 16;
+pub const VERSION: u16 = 17;
 pub const MAX_PACKET_SIZE: u16 = 4096;
 /// UTF-8, 널 문자 포함
 pub const NAME_LENGTH: usize = 32;
@@ -642,7 +642,7 @@ packet! {
 
 packet! {
     /// 몬스터가 피해를 입었다. `hp_after`가 0이면 죽었다.
-    SMonsterHit [24] {
+    SMonsterHit [25] {
         monster_id: u16,
         attacker_id: u32,
         damage: f32,
@@ -650,6 +650,8 @@ packet! {
         /// 맞은 순간의 몬스터 위치
         x: f32,
         y: f32,
+        /// v17: 1 = 치명타
+        crit: u8,
     }
 }
 
@@ -950,7 +952,7 @@ packet! {
 
 packet! {
     /// 공격 범위 안에 있던 플레이어 한 명의 판정 결과. attack_id 0 = 자기장 피해(1초마다).
-    SHitResult [35] {
+    SHitResult [36] {
         attack_id: u32,
         target_id: u32,
         /// `HitResult` 값
@@ -964,6 +966,8 @@ packet! {
         rewind_ms: u16,
         /// v14: 대상의 최대 체력. 최대치만 바뀌어도 Healed(damage 0)로 보낸다
         max_hp_after: f32,
+        /// v17: 1 = 치명타
+        crit: u8,
     }
 }
 
@@ -1054,7 +1058,7 @@ mod tests {
         assert!(bytes[4..].iter().all(|&b| b == 0));
 
         let hit = make::<SHitResult>();
-        assert_eq!({ hit.header.size }, 35);
+        assert_eq!({ hit.header.size }, 36);
         assert_eq!(PacketId::from_raw(hit.header.id), Some(PacketId::SHitResult));
     }
 

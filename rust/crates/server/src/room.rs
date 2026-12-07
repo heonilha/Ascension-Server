@@ -1009,7 +1009,9 @@ impl Room {
 
         // 시작은 서버 도착 시각 기준이다. 공격 준비 시간이 공격자 쪽 지연을 흡수하므로 되감지 않는다.
         let member = &mut self.members[index];
-        if member.has_slashed && now_ms.wrapping_sub(member.last_slash_ms) < SLASH_COOLDOWN_MS {
+        // v17 공격 속도: 민첩만큼 기본 공격 간격이 줄어든다(최대 2배)
+        let cooldown = (SLASH_COOLDOWN_MS as f32 / asc_game::skills::attack_speed(member.loadout.stats)) as u32;
+        if member.has_slashed && now_ms.wrapping_sub(member.last_slash_ms) < cooldown {
             return;
         }
         member.has_slashed = true;
@@ -1594,6 +1596,7 @@ impl Room {
             packet.hp_after = hit.hp_after.ceil() as u16;
             packet.x = hit.x;
             packet.y = hit.y;
+            packet.crit = hit.crit as u8;
             self.broadcast(buffer(&packet));
             self.mark_combat(hit.attacker_id, now_ms);
             if hit.hp_after <= 0.0 {
@@ -1678,6 +1681,14 @@ impl Room {
             * self.player_damage_scale(attack.attacker_id)
             * asc_game::skills::armor_scale(self.members[index].loadout.stats);
         let max_hp = self.max_hp_of(index, attack.hit_ms);
+        // v17 치명타: 공격한 플레이어의 민첩(확률)·힘(배율). 몬스터·서버 공격은 없음. 빗나가도 굴리지만 결과에 쓰이지 않는다
+        let crit_scale = match self.find(attack.attacker_id).filter(|_| attack.attacker_id != 0) {
+            Some(attacker) => {
+                let stats = self.members[attacker].loadout.stats;
+                if self.rng.range(0.0, 1.0) < asc_game::skills::crit_chance(stats) { asc_game::skills::crit_multiplier(stats) } else { 1.0 }
+            }
+            None => 1.0,
+        };
         let rules = self.rules;
         let team_code = self.team_code;
         let member = &mut self.members[index];
@@ -1738,7 +1749,8 @@ impl Room {
         } else {
             result.result = HitResult::Hit.raw();
             // 보호막(스킬)이 먼저 받는다(자기장 피해는 따로라 흡수하지 않는다)
-            let mut damage = attack.damage * taken;
+            let mut damage = attack.damage * taken * crit_scale;
+            result.crit = (crit_scale > 1.0) as u8;
             member.last_hurt_ms = attack.hit_ms;
             if member.shield_hp > 0.0 && attack.hit_ms < member.shield_until_ms {
                 let absorbed = member.shield_hp.min(damage);
@@ -1802,6 +1814,7 @@ impl Room {
         let dt = self.last_tick_time.map_or(0.05, |last| (tick_start - last).as_secs_f32().clamp(0.001, 0.1));
         self.last_tick_time = Some(tick_start);
         let now_ms = server_time_ms();
+        self.sync_crit(); // v17: 스탯(민첩·힘)에 맞춘 치명타를 몬스터 판정에 알린다
         self.update_monsters(now_ms, dt); // 몬스터가 새 공격을 예고한 뒤
         self.update_skill_shots(now_ms, dt); // 스킬 투사체
         self.update_buffs(now_ms); // 거대화 끝
@@ -2859,14 +2872,44 @@ mod tests {
         room.bow_attack(index, 0.0, 1.0, now + 2000);
         room.bow_attack(index, 0.0, 1.0, now + 2300);
         assert_eq!(room.skill_shots.len(), 1, "too_fast_rejected");
-        // 직전 화살(+2000) 뒤 0.5초면 당긴 정도는 (500-250)/550 ≈ 0.45까지만 인정 → 가득 당긴 것보다 느리다
+        // 직전 화살(+2000) 뒤 0.5초면 당긴 정도는 (500 × 공격 속도 1.075 − 250)/550 ≈ 0.52까지만 인정 → 가득 당긴 것보다 느리다
         room.bow_attack(index, 0.0, 1.0, now + 2500);
         assert_eq!(room.skill_shots.len(), 2);
         let speed = room.skill_shots[1].speed_for_test();
-        assert!(speed < skills::ARROW_SPEED_MIN + (skills::ARROW_SPEED_MAX - skills::ARROW_SPEED_MIN) * 0.5, "draw_capped_by_interval: {speed}");
+        assert!(speed < skills::ARROW_SPEED_MIN + (skills::ARROW_SPEED_MAX - skills::ARROW_SPEED_MIN) * 0.6, "draw_capped_by_interval: {speed}");
         // 0.25초 미만으로 당긴 화살은 거부
         room.bow_attack(index, 0.0, 0.2, now + 3500);
         assert_eq!(room.skill_shots.len(), 2, "short_draw_rejected");
+    }
+
+    #[test]
+    fn crit_by_dex_and_str_on_players_and_monsters_and_attack_speed() {
+        // v17: 민첩 200이면 치명타 확률 100%, 힘 20이면 배율 1.7
+        let (mut room, now) = pvp_room(&[]);
+        place(&mut room, 2, 1200.0, -3000.0);
+        let index = room.find(1).unwrap();
+        room.members[index].loadout.stats = [20, 200, 5, 5];
+        room.bow_attack(index, 0.0, 1.0, now);
+        fly(&mut room, now, now + 1000);
+        room.update_combat(now + 1300);
+        let expected = skills::ARROW_DAMAGE * 1.7 * ARMOR5;
+        assert!((100.0 - player_hp(&room, 2) - expected).abs() < 0.1, "player_crit_damage: {}", player_hp(&room, 2));
+        // 몬스터: 틱마다 맞추는 치명타 표
+        room.sync_crit();
+        let id = spawn(&mut room, 0, 1000.0, -2500.0);
+        let before = room.monsters.as_ref().unwrap().monster(id).unwrap().hp;
+        let mut events = MonsterEvents::default();
+        room.monsters.as_mut().unwrap().damage(id, 1, 10.0, 1.0, 0.0, now, &mut events);
+        let hit = events.hits.last().unwrap();
+        assert!(hit.crit && (before - hit.hp_after - 17.0).abs() < 0.01, "monster_crit: {:?}", (hit.crit, before - hit.hp_after));
+        // 기본 공격 간격: 민첩 200이면 공격 속도 2배(상한) → 0.3초 뒤 다시 벨 수 있다
+        assert_eq!(asc_game::skills::attack_speed([5, 200, 5, 5]), 2.0);
+        assert!((asc_game::skills::crit_chance([5, 5, 5, 5]) - 0.025).abs() < 1e-6 && (asc_game::skills::crit_multiplier([5, 5, 5, 5]) - 1.55).abs() < 1e-6);
+        // 화살 간격도 줄어든다: 기본은 0.45초 / 1.075 ≈ 0.42초, 민첩 200이면 0.225초
+        room.bow_attack(index, 180.0, 1.0, now + 5000);
+        let shots = room.skill_shots.len();
+        room.bow_attack(index, 180.0, 0.5, now + 5250);
+        assert_eq!(room.skill_shots.len(), shots + 1, "fast_dex_arrow_interval");
     }
 
     #[test]

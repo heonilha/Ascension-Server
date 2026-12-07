@@ -88,10 +88,12 @@ impl Room {
     pub(super) fn bow_attack(&mut self, index: usize, yaw: f32, requested: f32, now_ms: u32) {
         let member = &self.members[index];
         let interval = if member.has_attacked { now_ms.wrapping_sub(member.last_attack_ms) } else { u32::MAX };
-        if interval < ARROW_MIN_INTERVAL_MS {
+        // v17 공격 속도: 민첩만큼 활 동작(쏜 뒤 대기·당기기)이 빨라진다(최대 2배). 지난 시간을 공격 속도로 늘려 본다
+        let elapsed = if interval == u32::MAX { f32::MAX } else { interval as f32 * skills::attack_speed(member.loadout.stats) };
+        if elapsed < ARROW_MIN_INTERVAL_MS as f32 {
             return;
         }
-        let possible = if interval == u32::MAX { 1.0 } else { ((interval.saturating_sub(250)) as f32 / ARROW_FULL_DRAW_MS as f32).min(1.0) };
+        let possible = if interval == u32::MAX { 1.0 } else { ((elapsed - 250.0).max(0.0) / ARROW_FULL_DRAW_MS as f32).min(1.0) };
         let draw = (if requested.is_finite() { requested.clamp(0.0, 1.0) } else { 0.0 }).min(possible);
         if draw < ARROW_MIN_DRAW - 0.05 {
             log!("방 {} 화살 거부: {} (요청 {:.2}, 가능 {:.2})", self.team_code, member.name, requested, possible);

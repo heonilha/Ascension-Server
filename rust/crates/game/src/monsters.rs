@@ -213,6 +213,8 @@ pub struct Hit {
     pub hp_after: f32,
     pub x: f32,
     pub y: f32,
+    /// v17: 치명타였다
+    pub crit: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -366,6 +368,8 @@ pub struct MonsterField {
     spawning: bool,
     /// 플레이어별 몬스터 피해 배율(특성 몬스터 학살자). 없으면 1
     damage_scale: HashMap<u32, f32>,
+    /// v17 치명타: 플레이어별 (확률, 배율). 없으면 치명타 없음(C++ 원본·기준 기록과 같다)
+    crit: HashMap<u32, (f32, f32)>,
 }
 
 impl MonsterField {
@@ -388,10 +392,20 @@ impl MonsterField {
             total_killed: 0,
             spawning: true,
             damage_scale: HashMap::new(),
+            crit: HashMap::new(),
         }
     }
 
     /// 이 플레이어가 몬스터에게 주는 모든 피해에 곱한다(1이면 지운다)
+    /// v17 치명타 확률·배율(스탯이 바뀔 때). 확률 0이면 지운다
+    pub fn set_crit(&mut self, player_id: u32, chance: f32, multiplier: f32) {
+        if chance <= 0.0 {
+            self.crit.remove(&player_id);
+        } else {
+            self.crit.insert(player_id, (chance, multiplier));
+        }
+    }
+
     pub fn set_damage_scale(&mut self, player_id: u32, scale: f32) {
         if (scale - 1.0).abs() < 1e-6 {
             self.damage_scale.remove(&player_id);
@@ -705,10 +719,17 @@ impl MonsterField {
                 }
             }
         }
-        let damage = damage * self.damage_scale.get(&attacker_id).copied().unwrap_or(1.0) * weakness_scale(self.monsters[index].kind, magic);
+        let mut damage = damage * self.damage_scale.get(&attacker_id).copied().unwrap_or(1.0) * weakness_scale(self.monsters[index].kind, magic);
+        let mut crit = false;
+        if let Some(&(chance, multiplier)) = self.crit.get(&attacker_id) {
+            if self.rng.range(0.0, 1.0) < chance {
+                crit = true;
+                damage *= multiplier;
+            }
+        }
         let monster = &mut self.monsters[index];
         monster.hp = (monster.hp - damage).max(0.0);
-        events.hits.push(Hit { monster_id: monster.id, kind: monster.kind, attacker_id, damage, hp_after: monster.hp, x: monster.x, y: monster.y });
+        events.hits.push(Hit { monster_id: monster.id, kind: monster.kind, attacker_id, damage, hp_after: monster.hp, x: monster.x, y: monster.y, crit });
 
         if monster.hp <= 0.0 {
             if monster.phase == MonsterState::Tell {

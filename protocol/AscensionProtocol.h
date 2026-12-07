@@ -15,7 +15,7 @@
 
 namespace asc::proto
 {
-    inline constexpr std::uint16_t kVersion = 16;
+    inline constexpr std::uint16_t kVersion = 17;
     inline constexpr std::uint16_t kMaxPacketSize = 4096;
     inline constexpr std::size_t kNameLength = 32;     // UTF-8, 널 문자 포함
     inline constexpr std::uint8_t kMaxPracticePlayers = 3; // 연습 방 최대 인원
@@ -486,6 +486,7 @@ namespace asc::proto
         float damage;
         std::uint16_t hpAfter;
         float x, y; // 맞은 순간의 몬스터 위치
+        std::uint8_t crit; // v17: 1 = 치명타
     };
 
     // 플레이어 검기가 나갔다(서버가 판정하는 투사체). 방 전체에 보낸다.
@@ -752,6 +753,7 @@ namespace asc::proto
         std::uint32_t dodgeServerMs; // 판정에 쓴 회피 시각(0 = 없음)
         std::uint16_t rewindMs;      // 그 회피를 도착 시각보다 얼마나 과거로 인정했는지
         float maxHpAfter;            // v14: 대상의 최대 체력(체력 스탯·거대화 반영). 최대치만 바뀌어도 Healed(damage 0)로 보낸다
+        std::uint8_t crit;           // v17: 1 = 치명타
     };
 #pragma pack(pop)
 
@@ -780,12 +782,12 @@ namespace asc::proto
     static_assert(sizeof(S_AttackCancel) == 8);
     static_assert(sizeof(MonsterEntry) == 11);
     static_assert(sizeof(S_MonsterBatch) == 9);
-    static_assert(sizeof(S_MonsterHit) == 24);
+    static_assert(sizeof(S_MonsterHit) == 25);
     static_assert(sizeof(S_WaveSpawn) == 38);
     static_assert(sizeof(S_WaveEnd) == 16);
     static_assert(sizeof(C_Respawn) == 4);
     static_assert(sizeof(S_Respawn) == 28);
-    static_assert(sizeof(S_HitResult) == 35);
+    static_assert(sizeof(S_HitResult) == 36);
     static_assert(sizeof(S_MatchState) == 41);
     static_assert(sizeof(S_PlayerDied) == 17);
     static_assert(sizeof(S_PlayerProgress) == 33);

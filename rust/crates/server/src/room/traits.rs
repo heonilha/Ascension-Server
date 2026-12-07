@@ -56,6 +56,15 @@ impl Room {
         }
     }
 
+    /// v17: 몬스터 판정 쪽에 모두의 치명타 확률·배율을 맞춘다(틱마다, 12명 이하라 싸다)
+    pub(super) fn sync_crit(&mut self) {
+        let Some(monsters) = self.monsters.as_mut() else { return };
+        for member in &self.members {
+            let stats = member.loadout.stats;
+            monsters.set_crit(member.player_id, asc_game::skills::crit_chance(stats), asc_game::skills::crit_multiplier(stats));
+        }
+    }
+
     /// 몬스터 판정 쪽(MonsterField)에 몬스터 피해 배율을 맞춘다
     pub(super) fn sync_trait_scale(&mut self, index: usize) {
         let (player_id, scale) = (self.members[index].player_id, self.monster_damage_scale(index));

@@ -132,6 +132,9 @@ pub fn parse(text: &str) -> Result<Vec<SkillDef>, String> {
     Ok(out)
 }
 
+/// 힘·민첩 스탯 번호(클라이언트 ECLStat 순서)
+pub const STAT_STR: u8 = 0;
+pub const STAT_DEX: u8 = 1;
 /// 지능 스탯 번호
 pub const STAT_INT: u8 = 2;
 /// 체력 스탯 번호
@@ -161,6 +164,19 @@ pub fn cooldown_ms(def: &SkillDef, rank: u8, stats: [u16; 4]) -> u32 {
 /// 최대 체력(버프 제외): 100 + (체력 − 5) × 20
 pub fn max_hp(stats: [u16; 4]) -> f32 {
     100.0 + (stats[STAT_VIT as usize] as f32 - BASE_STAT as f32) * 20.0
+}
+
+/// 치명타(v17, 기획 12.05 G13): 확률 = 민첩 × 0.5%, 피해 배율 = 150% + 힘 × 1%
+pub fn crit_chance(stats: [u16; 4]) -> f32 {
+    (stats[STAT_DEX as usize] as f32 * 0.005).min(1.0)
+}
+pub fn crit_multiplier(stats: [u16; 4]) -> f32 {
+    1.5 + stats[STAT_STR as usize] as f32 * 0.01
+}
+
+/// 공격 속도(v17): 기본 공격 간격 ÷ (1 + 민첩 × 1.5%), 최대 2배
+pub fn attack_speed(stats: [u16; 4]) -> f32 {
+    (1.0 + stats[STAT_DEX as usize] as f32 * 0.015).min(2.0)
 }
 
 /// 방어력(임시: 체력 스탯과 같다)
