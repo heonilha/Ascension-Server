@@ -4,7 +4,9 @@
 // - 서버는 클라이언트가 보낸 입력(C_Input)으로 이 코드를 돌려 위치를 정한다(서버 권한).
 // - 클라이언트는 같은 코드로 미리 움직이고(예측), 서버 확정 상태(S_MoveAck)를 받으면 그 뒤 입력을 다시 돌려 맞춘다(재조정).
 // - 60Hz 고정 틱. 프레임 길이와 무관하게 입력 하나 = 1틱이다.
-// - 지형은 서버용 충돌 파일(data/CombatLab.txt)을 읽은 2D 볼록 다각형이다. 캐릭터는 반지름 32cm 원.
+// - 지형은 서버용 충돌 파일(data/CombatLab.txt)을 읽은 볼록 다각형 기둥(zMin~zMax)이다. 캐릭터는 반지름 32cm 원.
+// - v20 고지대: 기둥 윗면이 바닥이다. 발 높이 z·수직 속도 vz, 45cm 이하 계단은 걸어서 오르내리고,
+//   그보다 높은 곳에서는 떨어진다(중력). 점프는 땅에서만. 경사로는 낮은 계단으로 만든다.
 //
 // 규칙: 프로토콜 파일과 같이 C++20 범위만 쓰고, 서버 원본을 고치면 클라이언트 복사본도 같이 갱신한다.
 #pragma once
@@ -38,7 +40,14 @@ namespace asc::move
     // 재사용 대기 5초(v14, 기획 D-18). 클라이언트 실제 시간 검사(5.0초)가 항상 더 엄격하도록 2틱 짧게 둔다.
     inline constexpr int kDodgeCooldownTicks = kTickRate * 5 - 2;
 
+    // v20 고지대: 걸어서 오르는 한 칸 높이, 중력·점프(UE 기본값), 캡슐 전체 높이
+    inline constexpr float kStepUp = 45.f;
+    inline constexpr float kGravity = 980.f;
+    inline constexpr float kJumpSpeed = 420.f; // 최고 약 90cm
+    inline constexpr float kBodyHeight = 2.f * kHalfHeight;
+
     inline constexpr std::uint8_t kInputDodge = 1;
+    inline constexpr std::uint8_t kInputJump = 2; // v20
 
     struct Vec2
     {
@@ -48,7 +57,8 @@ namespace asc::move
     struct Obstacle
     {
         std::string name;
-        bool blocking = false; // 윗면이 계단 높이(45cm)보다 높다. 공격 엄폐 판정용
+        bool blocking = false; // 윗면이 계단 높이(45cm)보다 높다. 공격 엄폐 판정용(파일 플래그 비트 1)
+        bool noStep = false;   // v20: 낮아도 올라설 수 없다(모닥불·균열 턱). 파일 플래그 비트 2
         float zMin = 0.f, zMax = 0.f;
         std::vector<Vec2> polygon; // 반시계 볼록 다각형(cm)
     };
@@ -79,16 +89,17 @@ namespace asc::move
         std::uint16_t dodgeTick = 0; // 0 = 회피 아님, 1~kDodgeTicks = 다음에 진행할 회피 틱
         std::uint16_t cooldown = 0;  // 다음 회피까지 남은 틱
         float dodgeX = 0.f, dodgeY = 0.f;
+        float z = 0.f, vz = 0.f; // v20: 발 높이(바닥 0)·수직 속도
     };
 
     inline proto::MoveSimState ToProto(const State& s)
     {
-        return {s.x, s.y, s.vx, s.vy, s.dodgeTick, s.cooldown, s.dodgeX, s.dodgeY};
+        return {s.x, s.y, s.vx, s.vy, s.dodgeTick, s.cooldown, s.dodgeX, s.dodgeY, s.z, s.vz};
     }
 
     inline State FromProto(const proto::MoveSimState& p)
     {
-        return {p.x, p.y, p.vx, p.vy, p.dodgeTick, p.cooldown, p.dodgeX, p.dodgeY};
+        return {p.x, p.y, p.vx, p.vy, p.dodgeTick, p.cooldown, p.dodgeX, p.dodgeY, p.z, p.vz};
     }
 
     // ---- 지형 ----
@@ -113,7 +124,8 @@ namespace asc::move
             int blocking = 0;
             std::size_t count = 0;
             in >> o.name >> blocking >> o.zMin >> o.zMax >> count;
-            o.blocking = blocking != 0;
+            o.blocking = (blocking & 1) != 0;
+            o.noStep = (blocking & 2) != 0;
             if (!in || count < 3 || count > 64)
             {
                 error = "obstacle line " + std::to_string(lineNumber);
@@ -175,11 +187,31 @@ namespace asc::move
         return best;
     }
 
-    // 이동에서 단단한 장애물: 바닥보다 위로 솟았고 캡슐 높이 범위와 겹치는 것.
-    // 2D 이동이라 계단 오르기가 없으므로 낮은 받침(40cm)도 막는다(온라인에서는 받침 둘레로 돈다).
+    // v20: 발 높이 feetZ인 캡슐을 막는 장애물. 윗면이 발+계단 높이보다 높고 머리 아래에서 시작하는 것.
+    // 그보다 낮은 받침은 올라서고(계단), 머리 위 구조물 아래로는 지나간다. noStep은 위에 서 있지 않으면 늘 막는다.
+    inline bool SolidAt(const Obstacle& o, float feetZ)
+    {
+        if (o.zMin >= feetZ + kBodyHeight) return false;
+        return o.noStep ? o.zMax > feetZ + 5.f : o.zMax > feetZ + kStepUp;
+    }
+
+    // 지면(z=0)에 선 캡슐 기준. 몬스터 경로·스폰 검사처럼 높이를 모르는 곳에서 쓴다.
     inline bool Solid(const Obstacle& o)
     {
-        return o.zMax > 5.f && o.zMin < kGroundZ + kHalfHeight;
+        return SolidAt(o, 0.f);
+    }
+
+    // v20: (x, y)에서 발 높이 feetZ인 캐릭터가 설 바닥 높이. 0과, 중심이 다각형 안이고 윗면이 발+계단 높이 이하인
+    // 기둥 윗면 중 가장 높은 값.
+    inline float FloorHeight(const World& world, float x, float y, float feetZ)
+    {
+        float floor = 0.f;
+        for (const Obstacle& o : world.obstacles)
+        {
+            if (o.zMax <= floor || o.zMax > feetZ + kStepUp) continue;
+            if (SignedDistance({x, y}, o.polygon) < 0.f) floor = o.zMax;
+        }
+        return floor;
     }
 
     // 원(반지름 kRadius)을 장애물 밖으로 밀어내고, 벽을 향하는 속도 성분을 없앤다(벽 따라 미끄러짐).
@@ -190,7 +222,7 @@ namespace asc::move
             bool moved = false;
             for (const Obstacle& o : world.obstacles)
             {
-                if (!Solid(o)) continue;
+                if (!SolidAt(o, s.z)) continue;
                 Vec2 normal{};
                 const float d = SignedDistance({s.x, s.y}, o.polygon, &normal);
                 if (d >= kRadius) continue;
@@ -219,6 +251,14 @@ namespace asc::move
     inline void Step(State& s, const Input& input, const World& world)
     {
         if (s.cooldown > 0) --s.cooldown;
+
+        // v20: 이 틱을 땅에서 시작했는가(떨어지는 중이 아니고 바닥에 닿아 있음)
+        bool onGround = s.vz <= 0.f && s.z - FloorHeight(world, s.x, s.y, s.z) <= 0.5f;
+        if ((input.flags & kInputJump) && onGround && s.dodgeTick == 0)
+        {
+            s.vz = kJumpSpeed;
+            onGround = false;
+        }
 
         if ((input.flags & kInputDodge) && s.dodgeTick == 0 && s.cooldown == 0)
         {
@@ -272,5 +312,21 @@ namespace asc::move
             s.y += s.vy * kTick;
         }
         ResolveCollisions(s, world);
+
+        // v20 높이: 땅에서는 계단 높이 안의 바닥에 붙고(오르내리기), 그보다 낮으면 떨어지기 시작한다.
+        const float floor = FloorHeight(world, s.x, s.y, s.z);
+        if (onGround && s.z - floor <= kStepUp)
+        {
+            s.z = floor;
+            s.vz = 0.f;
+            return;
+        }
+        s.vz -= kGravity * kTick;
+        s.z += s.vz * kTick;
+        if (s.z <= floor)
+        {
+            s.z = floor;
+            s.vz = 0.f;
+        }
     }
 }

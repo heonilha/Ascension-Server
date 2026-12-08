@@ -31,6 +31,7 @@ extern "C"
         float zMin, zMax;
         std::uint8_t blocking;
         std::uint8_t solid;
+        std::uint8_t noStep; // v20
     };
 
     // Rust의 ffi::Constants와 같은 배치
@@ -40,6 +41,8 @@ extern "C"
         float tick, runSpeed, acceleration, braking, radius, halfHeight, groundZ, dodgeDistance;
         std::uint8_t inputDodge;
         std::uint16_t protocolVersion;
+        float stepUp, gravity, jumpSpeed; // v20
+        std::uint8_t inputJump;
     };
 
     static void WriteError(char* error, std::size_t capacity, const std::string& message)
@@ -108,7 +111,20 @@ extern "C"
         out->zMax = o.zMax;
         out->blocking = o.blocking ? 1 : 0;
         out->solid = move::Solid(o) ? 1 : 0;
+        out->noStep = o.noStep ? 1 : 0;
         return 1;
+    }
+
+    // v20: (x, y)에서 발 높이 feetZ인 캐릭터가 설 바닥 높이
+    float asc_world_floor_height(const AscWorld* world, float x, float y, float feetZ) noexcept
+    {
+        return move::FloorHeight(world->world, x, y, feetZ);
+    }
+
+    // v20: 발 높이 feetZ에서 index번 장애물이 이동을 막는가
+    int asc_world_solid_at(const AscWorld* world, std::size_t index, float feetZ) noexcept
+    {
+        return move::SolidAt(world->world.obstacles[index], feetZ) ? 1 : 0;
     }
 
     // 점에서 index번 장애물 경계까지 거리(안쪽이면 음수). outward(float 2개)에는 밀어낼 방향을 쓴다(없으면 0, 0).
@@ -170,5 +186,9 @@ extern "C"
         out->dodgeDistance = move::kDodgeDistance;
         out->inputDodge = move::kInputDodge;
         out->protocolVersion = proto::kVersion;
+        out->stepUp = move::kStepUp;
+        out->gravity = move::kGravity;
+        out->jumpSpeed = move::kJumpSpeed;
+        out->inputJump = move::kInputJump;
     }
 }

@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(not(target_endian = "little"))]
 compile_error!("프로토콜은 리틀 엔디언 전용이다.");
 
-pub const VERSION: u16 = 19;
+pub const VERSION: u16 = 20;
 pub const MAX_PACKET_SIZE: u16 = 4096;
 /// UTF-8, 널 문자 포함
 pub const NAME_LENGTH: usize = 32;
@@ -442,7 +442,7 @@ wire_struct! {
         /// 월드 좌표 이동 방향(길이 1 이하)
         move_x: f32,
         move_y: f32,
-        /// `asc_movement::INPUT_DODGE`
+        /// `asc_movement::INPUT_DODGE`, `INPUT_JUMP`(v20)
         flags: u8,
         dodge_x: f32,
         dodge_y: f32,
@@ -451,7 +451,7 @@ wire_struct! {
 
 wire_struct! {
     /// 이동 계산 상태(`AscensionMovement.h`의 `move::State`와 같은 내용)
-    MoveSimState [28] {
+    MoveSimState [36] {
         x: f32,
         y: f32,
         vx: f32,
@@ -462,6 +462,10 @@ wire_struct! {
         cooldown: u16,
         dodge_x: f32,
         dodge_y: f32,
+        /// v20 고지대: 발 높이(바닥 0, cm)
+        z: f32,
+        /// v20 고지대: 수직 속도(cm/s)
+        vz: f32,
     }
 }
 
@@ -553,7 +557,7 @@ packet! {
 
 packet! {
     /// 서버가 `sequence`번 입력까지 처리한 결과. 입력을 보낸 본인에게만 보낸다.
-    SMoveAck [36] {
+    SMoveAck [44] {
         sequence: u32,
         state: MoveSimState,
     }

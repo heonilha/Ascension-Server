@@ -50,7 +50,7 @@ int main(int argc, char** argv)
     const CollisionMap& map = *loaded;
     constexpr float r = RoomLayout::kTerrainRadius, sweep = RoomLayout::kTerrainSweepRadius;
 
-    Check(map.Obstacles().size() == 408, "obstacle_count_408");
+    Check(map.Obstacles().size() == 864, "obstacle_count_864");
 
     // 폐허 0: 중심(-1550,-850), 기둥 A(-1710,-850) 반지름 55, 받침 ±75 높이 40, 상인방 z 265~335
     Check(map.Blocked({-1710.f, -850.f, 92.f}, r), "column_center_blocked");

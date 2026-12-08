@@ -101,7 +101,7 @@ int main(int argc, char** argv)
             move::Input input;
             input.moveX = mx;
             input.moveY = my;
-            input.flags = c % 97 == 0 ? move::kInputDodge : std::uint8_t{0};
+            input.flags = static_cast<std::uint8_t>((c % 97 == 0 ? move::kInputDodge : 0) | (c % 89 == 0 ? move::kInputJump : 0)); // v20 점프
             input.dodgeX = mx;
             input.dodgeY = my;
             move::Step(state, input, world);
@@ -110,9 +110,9 @@ int main(int argc, char** argv)
             Hash(hash, &wire, sizeof(wire));
             if (tick % 300 == 299)
             {
-                std::snprintf(line, sizeof(line), "run %d tick %d %08x %08x %08x %08x %u %u %08x %08x\n", run, tick + 1, Bits(state.x), Bits(state.y),
-                              Bits(state.vx), Bits(state.vy), static_cast<unsigned>(state.dodgeTick), static_cast<unsigned>(state.cooldown),
-                              Bits(state.dodgeX), Bits(state.dodgeY));
+                std::snprintf(line, sizeof(line), "run %d tick %d %08x %08x %08x %08x %u %u %08x %08x %08x %08x\n", run, tick + 1, Bits(state.x),
+                              Bits(state.y), Bits(state.vx), Bits(state.vy), static_cast<unsigned>(state.dodgeTick), static_cast<unsigned>(state.cooldown),
+                              Bits(state.dodgeX), Bits(state.dodgeY), Bits(state.z), Bits(state.vz));
                 out << line;
             }
         }

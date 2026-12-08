@@ -15,7 +15,7 @@
 
 namespace asc::proto
 {
-    inline constexpr std::uint16_t kVersion = 19;
+    inline constexpr std::uint16_t kVersion = 20;
     inline constexpr std::uint16_t kMaxPacketSize = 4096;
     inline constexpr std::size_t kNameLength = 32;     // UTF-8, 널 문자 포함
     inline constexpr std::uint8_t kMaxPracticePlayers = 3; // 연습 방 최대 인원
@@ -350,7 +350,7 @@ namespace asc::proto
     struct InputCommand
     {
         float moveX, moveY; // 월드 좌표 이동 방향(길이 1 이하)
-        std::uint8_t flags; // move::kInputDodge
+        std::uint8_t flags; // move::kInputDodge, kInputJump(v20)
         float dodgeX, dodgeY;
     };
 
@@ -370,6 +370,7 @@ namespace asc::proto
         float x, y, vx, vy;
         std::uint16_t dodgeTick, cooldown;
         float dodgeX, dodgeY;
+        float z, vz; // v20 고지대: 발 높이(바닥 0, cm)와 수직 속도(cm/s)
     };
 
     // 서버가 sequence번 입력까지 처리한 결과. 입력을 보낸 본인에게만 보낸다.
@@ -789,8 +790,8 @@ namespace asc::proto
     static_assert(sizeof(S_PlayerLeft) == 8);
     static_assert(sizeof(InputCommand) == 17);
     static_assert(sizeof(C_Input) == 14);
-    static_assert(sizeof(MoveSimState) == 28);
-    static_assert(sizeof(S_MoveAck) == 36);
+    static_assert(sizeof(MoveSimState) == 36);
+    static_assert(sizeof(S_MoveAck) == 44);
     static_assert(sizeof(S_MoveBatch) == 9);
     static_assert(sizeof(C_Ping) == 12);
     static_assert(sizeof(S_Pong) == 12);

@@ -27,6 +27,13 @@ pub const DODGE_DISTANCE: f32 = 300.0;
 pub const DODGE_COOLDOWN_TICKS: i32 = TICK_RATE * 5 - 2;
 /// `InputCommand::flags`의 회피 비트
 pub const INPUT_DODGE: u8 = 1;
+/// v20 고지대: `InputCommand::flags`의 점프 비트(땅에서만)
+pub const INPUT_JUMP: u8 = 2;
+/// v20: 걸어서 오르내리는 한 칸 높이(cm). 경사로는 이 높이 이하 계단으로 만든다
+pub const STEP_UP: f32 = 45.0;
+/// v20: 중력(cm/s²)·점프 속도(cm/s), UE 기본값
+pub const GRAVITY: f32 = 980.0;
+pub const JUMP_SPEED: f32 = 420.0;
 
 mod ffi {
     use asc_protocol::{InputCommand, MoveSimState};
@@ -46,6 +53,7 @@ mod ffi {
         pub z_max: f32,
         pub blocking: u8,
         pub solid: u8,
+        pub no_step: u8,
     }
 
     #[cfg(test)]
@@ -65,6 +73,10 @@ mod ffi {
         pub dodge_distance: f32,
         pub input_dodge: u8,
         pub protocol_version: u16,
+        pub step_up: f32,
+        pub gravity: f32,
+        pub jump_speed: f32,
+        pub input_jump: u8,
     }
 
     extern "C" {
@@ -74,6 +86,8 @@ mod ffi {
         pub fn asc_world_obstacle_count(world: *const AscWorld) -> usize;
         pub fn asc_world_obstacle(world: *const AscWorld, index: usize, out: *mut ObstacleView) -> i32;
         pub fn asc_world_signed_distance(world: *const AscWorld, index: usize, x: f32, y: f32, outward: *mut f32) -> f32;
+        pub fn asc_world_floor_height(world: *const AscWorld, x: f32, y: f32, feet_z: f32) -> f32;
+        pub fn asc_world_solid_at(world: *const AscWorld, index: usize, feet_z: f32) -> i32;
         pub fn asc_move_step(state: *mut MoveSimState, input: *const InputCommand, world: *const AscWorld);
         pub fn asc_move_step_scaled(state: *mut MoveSimState, input: *const InputCommand, world: *const AscWorld, speed_scale: f32);
         pub fn asc_move_speed_scale(agility: i32) -> f32;
@@ -95,8 +109,10 @@ pub struct Obstacle<'a> {
     pub name: &'a str,
     /// 윗면이 계단 높이(45cm)보다 높다. 공격 엄폐 판정용
     pub blocking: bool,
-    /// 이동에서 단단한 장애물(낮은 받침 포함, 머리 위 구조물 제외)
+    /// 지면(z=0)에 선 캐릭터의 이동을 막는가(v20: 45cm 이하 받침은 올라서므로 막지 않음, 머리 위 구조물 제외)
     pub solid: bool,
+    /// v20: 낮아도 올라설 수 없다(모닥불·균열 턱)
+    pub no_step: bool,
     pub z_min: f32,
     pub z_max: f32,
     /// 반시계 볼록 다각형(cm)
@@ -153,6 +169,7 @@ impl World {
                 name: std::str::from_utf8(name).unwrap_or("?"),
                 blocking: view.blocking != 0,
                 solid: view.solid != 0,
+                no_step: view.no_step != 0,
                 z_min: view.z_min,
                 z_max: view.z_max,
                 polygon: std::slice::from_raw_parts(view.points.cast::<Vec2>(), view.point_count),
@@ -162,6 +179,19 @@ impl World {
 
     pub fn obstacles(&self) -> impl Iterator<Item = Obstacle<'_>> {
         (0..self.obstacle_count()).filter_map(|index| self.obstacle(index))
+    }
+
+    /// v20: (x, y)에서 발 높이 `feet_z`(바닥 0)인 캐릭터가 설 바닥 높이
+    pub fn floor_height(&self, x: f32, y: f32, feet_z: f32) -> f32 {
+        // SAFETY: 값만 넘기고 C++ 쪽은 world를 읽기만 한다.
+        unsafe { ffi::asc_world_floor_height(self.raw.as_ptr(), x, y, feet_z) }
+    }
+
+    /// v20: 발 높이 `feet_z`에서 `index`번 장애물이 이동을 막는가
+    pub fn solid_at(&self, index: usize, feet_z: f32) -> bool {
+        assert!(index < self.obstacle_count(), "obstacle index {index} out of range");
+        // SAFETY: index는 위에서 확인했다.
+        unsafe { ffi::asc_world_solid_at(self.raw.as_ptr(), index, feet_z) != 0 }
     }
 
     /// 점에서 `index`번 장애물 경계까지 거리(안쪽이면 음수)와 밀어낼 방향(바깥쪽 단위 벡터).
@@ -230,6 +260,7 @@ mod tests {
         assert_eq!(c.dodge_distance, DODGE_DISTANCE);
         assert_eq!(c.input_dodge, INPUT_DODGE);
         assert_eq!(c.protocol_version, asc_protocol::VERSION);
+        assert_eq!((c.step_up, c.gravity, c.jump_speed, c.input_jump), (STEP_UP, GRAVITY, JUMP_SPEED, INPUT_JUMP));
     }
 
     #[test]
@@ -243,7 +274,7 @@ mod tests {
 obstacle Far 1 0.0 300.0 4 -90000.0 -90100.0 -89900.0 -90100.0 -89900.0 -89900.0 -90000.0 -89900.0
 ").unwrap(); // 멀리 있는 상자 하나(빈 지형은 읽지 않는다)
         let input = InputCommand { move_x: 1.0, move_y: 0.0, flags: 0, dodge_x: 0.0, dodge_y: 0.0 };
-        let zero = MoveSimState { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, dodge_tick: 0, cooldown: 0, dodge_x: 0.0, dodge_y: 0.0 };
+        let zero = MoveSimState { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, dodge_tick: 0, cooldown: 0, dodge_x: 0.0, dodge_y: 0.0, z: 0.0, vz: 0.0 };
         let (mut a, mut b, mut fast) = (zero, zero, zero);
         for _ in 0..120 {
             step(&mut a, &input, &world);
@@ -289,7 +320,7 @@ obstacle Far 1 0.0 300.0 4 -90000.0 -90100.0 -89900.0 -90100.0 -89900.0 -89900.0
     fn empty_world_has_no_obstacles_and_allows_free_movement() {
         let world = World::empty();
         assert_eq!(world.obstacle_count(), 0);
-        let mut state = MoveSimState { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, dodge_tick: 0, cooldown: 0, dodge_x: 0.0, dodge_y: 0.0 };
+        let mut state = MoveSimState { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, dodge_tick: 0, cooldown: 0, dodge_x: 0.0, dodge_y: 0.0, z: 0.0, vz: 0.0 };
         let input = InputCommand { move_x: 1.0, move_y: 0.0, flags: 0, dodge_x: 0.0, dodge_y: 0.0 };
         for _ in 0..120 {
             step(&mut state, &input, &world);
@@ -300,7 +331,7 @@ obstacle Far 1 0.0 300.0 4 -90000.0 -90100.0 -89900.0 -90100.0 -89900.0 -89900.0
     #[test]
     fn running_into_a_wall_stops_at_radius() {
         let world = World::parse(SQUARE).unwrap();
-        let mut state = MoveSimState { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, dodge_tick: 0, cooldown: 0, dodge_x: 0.0, dodge_y: 0.0 };
+        let mut state = MoveSimState { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, dodge_tick: 0, cooldown: 0, dodge_x: 0.0, dodge_y: 0.0, z: 0.0, vz: 0.0 };
         let input = InputCommand { move_x: 1.0, move_y: 0.0, flags: 0, dodge_x: 0.0, dodge_y: 0.0 };
         for _ in 0..120 {
             step(&mut state, &input, &world);
@@ -313,7 +344,7 @@ obstacle Far 1 0.0 300.0 4 -90000.0 -90100.0 -89900.0 -90100.0 -89900.0 -89900.0
     #[test]
     fn dodge_travels_fixed_distance_and_starts_cooldown() {
         let world = World::parse("version 1\nobstacle Far 1 0.0 300.0 3 9000.0 9000.0 9100.0 9000.0 9000.0 9100.0\n").unwrap();
-        let mut state = MoveSimState { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, dodge_tick: 0, cooldown: 0, dodge_x: 0.0, dodge_y: 0.0 };
+        let mut state = MoveSimState { x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, dodge_tick: 0, cooldown: 0, dodge_x: 0.0, dodge_y: 0.0, z: 0.0, vz: 0.0 };
         let dodge = InputCommand { move_x: 0.0, move_y: 0.0, flags: INPUT_DODGE, dodge_x: 0.0, dodge_y: 2.0 };
         let idle = InputCommand { move_x: 0.0, move_y: 0.0, flags: 0, dodge_x: 0.0, dodge_y: 0.0 };
         step(&mut state, &dodge, &world);
@@ -324,5 +355,95 @@ obstacle Far 1 0.0 300.0 4 -90000.0 -90100.0 -89900.0 -90100.0 -89900.0 -89900.0
         assert_eq!({ state.dodge_tick }, 0);
         assert!(({ state.y } - DODGE_DISTANCE).abs() < 0.01, "y = {}", { state.y });
         assert_eq!({ state.x }, 0.0);
+    }
+
+    // ---- v20 고지대 ----
+
+    fn boxed(name: &str, flags: u8, z_max: f32, x0: f32, x1: f32) -> String {
+        format!("obstacle {name} {flags} 0.0 {z_max:.1} 4 {x0:.1} -300.0 {x1:.1} -300.0 {x1:.1} 300.0 {x0:.1} 300.0\n")
+    }
+
+    fn walk(state: &mut MoveSimState, world: &World, move_x: f32, flags: u8, ticks: usize) {
+        let input = InputCommand { move_x, move_y: 0.0, flags, dodge_x: 0.0, dodge_y: 0.0 };
+        for _ in 0..ticks {
+            step(state, &input, world);
+        }
+    }
+
+    fn standing(x: f32, z: f32) -> MoveSimState {
+        MoveSimState { x, y: 0.0, vx: 0.0, vy: 0.0, dodge_tick: 0, cooldown: 0, dodge_x: 0.0, dodge_y: 0.0, z, vz: 0.0 }
+    }
+
+    /// 40cm 계단 4칸 뒤 200cm 단상. 계단 없는 300cm 벽은 x=1500
+    fn stairs_world() -> World {
+        let mut text = String::from("version 1\n");
+        for k in 0..4 {
+            text += &boxed(&format!("Step{k}"), 0, 40.0 * (k + 1) as f32, 100.0 + 100.0 * k as f32, 200.0 + 100.0 * k as f32);
+        }
+        text += &boxed("Top", 1, 200.0, 500.0, 900.0);
+        text += &boxed("Wall", 1, 300.0, 1500.0, 1600.0);
+        World::parse(&text).unwrap()
+    }
+
+    #[test]
+    fn stairs_climb_to_the_platform_and_low_steps_are_not_walls() {
+        let world = stairs_world();
+        assert!(!world.solid_at(0, 0.0) && world.solid_at(4, 0.0) && !world.solid_at(4, 200.0));
+        assert_eq!(world.floor_height(150.0, 0.0, 0.0), 40.0);
+        assert_eq!(world.floor_height(650.0, 0.0, 0.0), 0.0, "200cm 윗면은 발 0에서 닿지 않는다");
+        let mut state = standing(0.0, 0.0);
+        walk(&mut state, &world, 1.0, 0, 90); // 1.5초
+        assert!({ state.x } > 520.0, "x = {}", { state.x });
+        assert_eq!(({ state.z }, { state.vz }), (200.0, 0.0));
+    }
+
+    #[test]
+    fn high_platform_without_stairs_is_a_wall() {
+        let world = stairs_world();
+        let mut state = standing(1300.0, 0.0);
+        walk(&mut state, &world, 1.0, 0, 120);
+        assert!(({ state.x } - (1500.0 - RADIUS)).abs() < 0.01 && { state.z } == 0.0, "x = {} z = {}", { state.x }, { state.z });
+    }
+
+    #[test]
+    fn walking_off_a_ledge_falls_with_gravity() {
+        let world = stairs_world();
+        let mut state = standing(800.0, 200.0);
+        let mut fell = false;
+        let input = InputCommand { move_x: 1.0, move_y: 0.0, flags: 0, dodge_x: 0.0, dodge_y: 0.0 };
+        for _ in 0..120 {
+            step(&mut state, &input, &world);
+            fell |= { state.vz } < -100.0 && { state.z } > 0.0;
+        }
+        assert!(fell, "공중에서 떨어지는 틱이 없다");
+        assert_eq!(({ state.z }, { state.vz }), (0.0, 0.0));
+        assert!({ state.x } > 900.0);
+    }
+
+    #[test]
+    fn jump_reaches_about_90cm_once_and_lands() {
+        let world = World::parse(&format!("version 1\n{}", boxed("Far", 1, 300.0, 90000.0, 90100.0))).unwrap();
+        let mut state = standing(0.0, 0.0);
+        walk(&mut state, &world, 0.0, INPUT_JUMP, 1);
+        assert_eq!({ state.vz }, JUMP_SPEED - GRAVITY * TICK);
+        let mut apex = 0f32;
+        for _ in 0..30 {
+            walk(&mut state, &world, 0.0, INPUT_JUMP, 1); // 공중에서 다시 눌러도 이단 점프 없음
+            apex = apex.max(state.z);
+        }
+        assert!((85.0..95.0).contains(&apex), "apex {apex}");
+        walk(&mut state, &world, 0.0, 0, 60);
+        assert_eq!(({ state.z }, { state.vz }), (0.0, 0.0));
+    }
+
+    #[test]
+    fn no_step_curb_blocks_even_though_it_is_low() {
+        // 플래그 2(오를 수 없음): 30cm 균열 턱. 플래그 3은 엄폐 + 오를 수 없음
+        let world = World::parse(&format!("version 1\n{}", boxed("Chasm", 2, 30.0, 100.0, 140.0))).unwrap();
+        let chasm = world.obstacle(0).unwrap();
+        assert!(chasm.no_step && !chasm.blocking && chasm.solid);
+        let mut state = standing(0.0, 0.0);
+        walk(&mut state, &world, 1.0, 0, 120);
+        assert!(({ state.x } - (100.0 - RADIUS)).abs() < 0.01, "x = {}", { state.x });
     }
 }

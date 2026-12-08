@@ -23,8 +23,8 @@ fn local(cx: f32, cy: f32, yaw_degrees: f32, lx: f32, ly: f32) -> Vec3 {
 }
 
 #[test]
-fn obstacle_count_408() {
-    assert_eq!(load().obstacle_count(), 408);
+fn obstacle_count_864() {
+    assert_eq!(load().obstacle_count(), 864);
 }
 
 /// 맵 배치 표식: 풀숲 84, 캠프 38(외곽 20·폐허 12·정예 6), 균열 입구 2, 전투장 1

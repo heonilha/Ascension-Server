@@ -937,8 +937,8 @@ impl Room {
             }
         }
 
-        member.position = Vec3 { x: member.sim.x, y: member.sim.y, z: GROUND_Z };
-        member.velocity = Vec3 { x: member.sim.vx, y: member.sim.vy, z: 0.0 };
+        member.position = Vec3 { x: member.sim.x, y: member.sim.y, z: GROUND_Z + member.sim.z }; // v20: 발 높이만큼 위
+        member.velocity = Vec3 { x: member.sim.vx, y: member.sim.vy, z: member.sim.vz };
         if { packet.yaw }.is_finite() {
             member.yaw = packet.yaw;
         }

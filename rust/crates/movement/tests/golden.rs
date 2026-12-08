@@ -4,7 +4,7 @@
 //! 이 시험이 깨지면 (1) 이동 헤더를 고치고 기록을 다시 만들지 않았거나 (2) build.rs의 컴파일 옵션 때문에
 //! 부동소수점 결과가 C++ 서버·클라이언트와 달라진 것이다. 기록 다시 만들기: `Scripts\Test.ps1 -UpdateGolden`
 
-use asc_movement::{step, Vec2, World, INPUT_DODGE, RADIUS};
+use asc_movement::{step, Vec2, World, INPUT_DODGE, INPUT_JUMP, RADIUS};
 use asc_protocol::{InputCommand, MoveSimState};
 use std::fmt::Write;
 use std::path::Path;
@@ -38,6 +38,7 @@ fn ffi_matches_cpp_golden() {
     let solid: Vec<usize> = world.obstacles().enumerate().filter(|(_, o)| o.solid).map(|(i, _)| i).collect();
     let mut contact_ticks = 0;
     let mut dodges = 0;
+    let mut jumps = 0;
 
     for run in 0..8i32 {
         let mut random = Random(1000 + run as u32);
@@ -50,6 +51,8 @@ fn ffi_matches_cpp_golden() {
             cooldown: 0,
             dodge_x: 0.0,
             dodge_y: 0.0,
+            z: 0.0,
+            vz: 0.0,
         };
         let (mut mx, mut my) = (0f32, 0f32);
         let mut run_hash = 2166136261u32;
@@ -64,11 +67,15 @@ fn ffi_matches_cpp_golden() {
                     my = ((b % 201) as i32 - 100) as f32 / 100.0;
                 }
             }
-            let input = InputCommand { move_x: mx, move_y: my, flags: if c % 97 == 0 { INPUT_DODGE } else { 0 }, dodge_x: mx, dodge_y: my };
+            let input = InputCommand { move_x: mx, move_y: my, flags: (if c % 97 == 0 { INPUT_DODGE } else { 0 }) | (if c % 89 == 0 { INPUT_JUMP } else { 0 }), dodge_x: mx, dodge_y: my };
             let was_dodging = state.dodge_tick != 0;
+            let was_grounded = state.vz == 0.0;
             step(&mut state, &input, &world);
             if !was_dodging && state.dodge_tick != 0 {
                 dodges += 1;
+            }
+            if was_grounded && state.vz > 0.0 {
+                jumps += 1;
             }
 
             // 기록과 별개로, 이 입력이 실제로 벽에 닿는지 센다(충돌 계산이 시험에 포함되는지 확인).
@@ -77,8 +84,8 @@ fn ffi_matches_cpp_golden() {
                 contact_ticks += 1;
             }
 
-            let (x, y, vx, vy, dodge_tick, cooldown, dodge_x, dodge_y) =
-                (state.x, state.y, state.vx, state.vy, state.dodge_tick, state.cooldown, state.dodge_x, state.dodge_y);
+            let (x, y, vx, vy, dodge_tick, cooldown, dodge_x, dodge_y, z, vz) =
+                (state.x, state.y, state.vx, state.vy, state.dodge_tick, state.cooldown, state.dodge_x, state.dodge_y, state.z, state.vz);
             for value in [x, y, vx, vy] {
                 hash(&mut run_hash, &value.to_le_bytes());
             }
@@ -86,17 +93,21 @@ fn ffi_matches_cpp_golden() {
             hash(&mut run_hash, &cooldown.to_le_bytes());
             hash(&mut run_hash, &dodge_x.to_le_bytes());
             hash(&mut run_hash, &dodge_y.to_le_bytes());
+            hash(&mut run_hash, &z.to_le_bytes());
+            hash(&mut run_hash, &vz.to_le_bytes());
             if tick % 300 == 299 {
                 writeln!(
                     actual,
-                    "run {run} tick {} {:08x} {:08x} {:08x} {:08x} {dodge_tick} {cooldown} {:08x} {:08x}",
+                    "run {run} tick {} {:08x} {:08x} {:08x} {:08x} {dodge_tick} {cooldown} {:08x} {:08x} {:08x} {:08x}",
                     tick + 1,
                     x.to_bits(),
                     y.to_bits(),
                     vx.to_bits(),
                     vy.to_bits(),
                     dodge_x.to_bits(),
-                    dodge_y.to_bits()
+                    dodge_y.to_bits(),
+                    z.to_bits(),
+                    vz.to_bits()
                 )
                 .unwrap();
             }
@@ -119,6 +130,7 @@ fn ffi_matches_cpp_golden() {
 
     assert!(contact_ticks > 200, "입력이 벽에 거의 닿지 않는다: {contact_ticks}틱");
     assert!(dodges > 50, "회피가 거의 없다: {dodges}번");
+    assert!(jumps > 50, "점프가 거의 없다: {jumps}번");
 
     let expected: Vec<&str> = golden.lines().collect();
     let actual: Vec<&str> = actual.lines().collect();
@@ -126,5 +138,5 @@ fn ffi_matches_cpp_golden() {
         assert_eq!(e, a, "기준 기록과 다르다: {}번째 줄", line + 1);
     }
     assert_eq!(expected.len(), actual.len(), "줄 수가 다르다");
-    println!("{} lines match, contact ticks {contact_ticks}, dodges {dodges}", actual.len());
+    println!("{} lines match, contact ticks {contact_ticks}, dodges {dodges}, jumps {jumps}", actual.len());
 }
