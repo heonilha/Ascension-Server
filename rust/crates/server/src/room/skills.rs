@@ -59,7 +59,12 @@ pub(super) struct SkillShot {
     effects: Effects,
     /// 마법 피해(지능 계열 스킬): 몬스터 약점에만 쓴다
     magic: bool,
+    /// v20: 쏜 높이(캡슐 중심 + 40cm). 벽 판정은 쏜 곳에서 지금 위치(그 자리 바닥의 가슴 높이)까지 본다
+    launch: Vec3,
 }
+
+/// v20: 캡슐 중심에서 화살이 나가는 높이
+const SHOT_HEIGHT: f32 = 40.0;
 
 /// 활 기본 공격(v16, 클라이언트 `HeroBow`와 맞춤): 당기기 0.55초에 가득, 0.25초 미만이면 쏘지 않음, 쏜 뒤 0.25초 지나야 다시 당김
 pub(super) const ARROW_FULL_DRAW_MS: u32 = 550;
@@ -109,7 +114,9 @@ impl Room {
         let r = yaw.to_radians();
         let (x, y) = (member.position.x + ARROW_MUZZLE * r.cos(), member.position.y + ARROW_MUZZLE * r.sin());
         let (owner_id, owner_team, zone) = (member.player_id, member.team, member.rift_gate.is_some() as u8);
+        let launch = Vec3 { x, y, z: member.position.z + SHOT_HEIGHT };
         self.skill_shots.push(SkillShot {
+            launch,
             owner_id,
             owner_team,
             zone,
@@ -199,7 +206,9 @@ impl Room {
             return; // 연습 방은 모두 같은 편
         }
         let hit_ms = hit_ms.max(now_ms + self.rules.attack_windup_ms as u32);
-        let origin = Vec3 { x, y, z: GROUND_Z };
+        // v20: 시전자 높이(단상 위 범위 공격은 아래로 150cm 넘게 닿지 않는다)
+        let z = self.find(owner).map_or(GROUND_Z, |index| self.members[index].position.z);
+        let origin = Vec3 { x, y, z };
         let mut attack = ActiveAttack::new(AttackKind::Slash, hit_ms, origin, origin, 0.0, damage);
         attack.attacker_id = owner;
         attack.attacker_team = team;
@@ -269,7 +278,7 @@ impl Room {
             damage *= def.param("chargeMin", 1.0) + (1.0 - def.param("chargeMin", 1.0)) * charge;
         }
         let hit_ms = now_ms + def.cast_ms;
-        let (x, y) = (member.position.x, member.position.y);
+        let (x, y, caster_z) = (member.position.x, member.position.y, member.position.z);
         let radians = yaw.to_radians();
         let (dir_x, dir_y) = (radians.cos(), radians.sin());
         let tag = self.next_skill_tag;
@@ -288,6 +297,7 @@ impl Room {
                         let turn = (arrow as f32 - (arrows - 1) as f32 * 0.5) * spread;
                         let r = (yaw + turn).to_radians();
                         self.skill_shots.push(SkillShot {
+                            launch: Vec3 { x, y, z: caster_z + SHOT_HEIGHT },
                             owner_id: player_id,
                             owner_team: team,
                             zone,
@@ -415,11 +425,11 @@ impl Room {
             return;
         }
         // 플레이어 후보(살아 있음): id, 팀, 위치, 구역
-        let players: Vec<(u32, u8, f32, f32, u8)> = self
+        let players: Vec<(u32, u8, f32, f32, u8, f32)> = self
             .members
             .iter()
             .filter(|m| !m.dead)
-            .map(|m| (m.player_id, m.team, m.position.x, m.position.y, m.rift_gate.is_some() as u8))
+            .map(|m| (m.player_id, m.team, m.position.x, m.position.y, m.rift_gate.is_some() as u8, m.position.z))
             .collect();
         let pvp = self.mode == RoomMode::Match;
         let mut player_hits: Vec<ActiveAttack> = Vec::new();
@@ -473,15 +483,17 @@ impl Room {
             let length = (shot.speed * dt).min(shot.remaining);
             let (sx, sy) = (shot.x, shot.y);
             let (mut ex, mut ey) = (sx + shot.dir_x * length, sy + shot.dir_y * length);
-            let wall = map.as_ref().is_some_and(|m| m.line_blocked(Vec3 { x: sx, y: sy, z: GROUND_Z + 40.0 }, Vec3 { x: ex, y: ey, z: GROUND_Z + 40.0 }));
+            // v20: 쏜 곳(쏜 사람 높이)에서 이 지점(그 자리 바닥 위 가슴 높이)까지 보이는가. 평지에서는 예전과 같은 높이(GROUND_Z + 40)다.
+            // 단상 위에서 쏘면 낮은 엄폐물 위로 지나가고, 아래에서 단상 위를 쏘면 단상 가장자리가 막는다.
+            let launch = shot.launch;
+            let blocked_at = |px: f32, py: f32| {
+                map.as_ref().is_some_and(|m| m.line_blocked(launch, Vec3 { x: px, y: py, z: m.surface_height(px, py) + GROUND_Z + SHOT_HEIGHT }))
+            };
+            let wall = blocked_at(ex, ey);
             if wall {
                 // 벽에 닿기 직전까지(10cm 단위)
                 let mut d = 0.0;
-                while d + 10.0 <= length
-                    && !map.as_ref().is_some_and(|m| {
-                        m.line_blocked(Vec3 { x: sx, y: sy, z: GROUND_Z + 40.0 }, Vec3 { x: sx + shot.dir_x * (d + 10.0), y: sy + shot.dir_y * (d + 10.0), z: GROUND_Z + 40.0 })
-                    })
-                {
+                while d + 10.0 <= length && !blocked_at(sx + shot.dir_x * (d + 10.0), sy + shot.dir_y * (d + 10.0)) {
                     d += 10.0;
                 }
                 ex = sx + shot.dir_x * d;
@@ -506,7 +518,7 @@ impl Room {
                 players
                     .iter()
                     .filter(|p| p.0 != shot.owner_id && p.1 != shot.owner_team && p.4 == shot.zone && !shot.hit_players.contains(&p.0))
-                    .filter_map(|&(id, _, px, py, _)| {
+                    .filter_map(|&(id, _, px, py, _, _)| {
                         let along = (((px - sx) * seg_x + (py - sy) * seg_y) / seg_len2).clamp(0.0, 1.0);
                         let (cx, cy) = (sx + seg_x * along, sy + seg_y * along);
                         ((px - cx).hypot(py - cy) <= shot.radius + BODY_RADIUS).then_some((along, id, px, py))
@@ -527,9 +539,11 @@ impl Room {
             for (along, monster, person, mx, my) in ordered {
                 if let Some(target) = person {
                     shot.hit_players.push(target);
-                    let at = Vec3 { x: mx, y: my, z: GROUND_Z };
-                    let origin = Vec3 { x: sx, y: sy, z: GROUND_Z };
-                    let mut attack = ActiveAttack::new(AttackKind::Slash, now_ms, origin, at, shot.radius + 60.0, shot.damage);
+                    // v20: 대상의 실제 높이. 시야는 쏜 곳에서 본다(높이 제한 없음)
+                    let z = players.iter().find(|p| p.0 == target).map_or(GROUND_Z, |p| p.5);
+                    let at = Vec3 { x: mx, y: my, z };
+                    let mut attack = ActiveAttack::new(AttackKind::Slash, now_ms, shot.launch, at, shot.radius + 60.0, shot.damage);
+                    attack.ranged = true;
                     attack.attacker_id = shot.owner_id;
                     attack.attacker_team = shot.owner_team;
                     attack.only_target_id = target;
@@ -563,7 +577,7 @@ impl Room {
                     monsters.slow(id, shot.slow, shot.slow_ms, now_ms);
                 }
                 if shot.explode > 0.0 && pvp {
-                    let at = Vec3 { x: mx, y: my, z: GROUND_Z };
+                    let at = Vec3 { x: mx, y: my, z: GROUND_Z + map.as_ref().map_or(0.0, |m| m.surface_height(mx, my)) };
                     let mut blast = ActiveAttack::new(AttackKind::Slash, now_ms, at, at, shot.explode, shot.damage);
                     blast.attacker_id = shot.owner_id;
                     blast.attacker_team = shot.owner_team;

@@ -228,14 +228,54 @@ impl CollisionMap {
         })
     }
 
-    /// 두 점 사이 시야가 막혔는가(공격이 기둥 너머로 닿지 않게). 두 점 중 높은 쪽 높이 범위로 본다.
+    /// v20: (x, y)의 맨 위 바닥 높이(지면 0, 단상 윗면). 투사체가 지나가는 곳의 높이를 잡을 때 쓴다.
+    pub fn surface_height(&self, x: f32, y: f32) -> f32 {
+        self.world.floor_height(x, y, 1.0e5)
+    }
+
+    /// 선분이 볼록 다각형 안에 있는 구간 [t0, t1](0~1). Cyrus-Beck. 반시계 다각형.
+    fn inside_interval(&self, index: usize, a: Vec2, b: Vec2) -> Option<(f32, f32)> {
+        let polygon = &self.obstacles[index].polygon;
+        let d = sub(b, a);
+        let (mut t0, mut t1) = (0f32, 1f32);
+        for i in 0..polygon.len() {
+            let p = polygon[i];
+            let e = sub(polygon[(i + 1) % polygon.len()], p);
+            let (num, den) = (cross(e, sub(a, p)), cross(e, d));
+            if den.abs() < 1e-9 {
+                if num < 0.0 {
+                    return None;
+                }
+            } else if den > 0.0 {
+                t0 = t0.max(-num / den);
+            } else {
+                t1 = t1.min(-num / den);
+            }
+        }
+        (t0 <= t1).then_some((t0, t1))
+    }
+
+    /// 두 점(캡슐 중심 높이) 사이 시야가 막혔는가(공격이 기둥 너머로 닿지 않게). 엄폐 장애물만 본다.
+    /// 두 점 높이가 같으면 그 높이의 캡슐 범위(±88cm)로 본다. v20: 높이가 다르면 두 점을 잇는 선이 장애물 위를 지나는
+    /// 구간의 높이가 장애물 높이 범위와 겹칠 때만 막는다(단상에서 낮은 엄폐물 너머로 쏘기, 아래에서는 단상 가장자리가 엄폐).
     pub fn line_blocked(&self, from: Vec3, to: Vec3) -> bool {
-        let z = { from.z }.max(to.z);
+        let (z0, z1) = (from.z, to.z);
         let (a, b) = (flat(from), flat(to));
         let (min_x, max_x, min_y, max_y) = (a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y));
         self.obstacles.iter().enumerate().any(|(index, o)| {
             // 선분의 경계 상자와 겹치지 않는 장애물은 맞을 수 없다
-            !(o.max_x < min_x || o.min_x > max_x || o.max_y < min_y || o.min_y > max_y) && o.relevant(z) && self.segment_hits(index, a, b)
+            if o.max_x < min_x || o.min_x > max_x || o.max_y < min_y || o.min_y > max_y {
+                return false;
+            }
+            if z0 == z1 {
+                return o.relevant(z0) && self.segment_hits(index, a, b);
+            }
+            if !o.blocking || !self.segment_hits(index, a, b) {
+                return false;
+            }
+            let (t0, t1) = self.inside_interval(index, a, b).unwrap_or((0.0, 1.0));
+            let (za, zb) = (z0 + (z1 - z0) * t0, z0 + (z1 - z0) * t1);
+            za.min(zb) < o.z_max && za.max(zb) > o.z_min
         })
     }
 }
@@ -254,6 +294,32 @@ mod tests {
     fn rejects_clockwise_polygon() {
         let clockwise = "version 1\nobstacle Bad 1 0.0 300.0 4 0.0 0.0 0.0 100.0 100.0 100.0 100.0 0.0\n";
         assert!(CollisionMap::parse(clockwise).unwrap_err().contains("Bad"));
+    }
+
+    /// v20: 300cm 단상(x 0~1000)과 그 앞 120cm 낮은 엄폐물(x 1500~1560)
+    fn high_ground() -> CollisionMap {
+        CollisionMap::parse(
+            "version 1\nobstacle Top 1 0.0 300.0 4 0.0 -500.0 1000.0 -500.0 1000.0 500.0 0.0 500.0\n\
+             obstacle Cover 1 0.0 120.0 4 1500.0 -200.0 1560.0 -200.0 1560.0 200.0 1500.0 200.0\n",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn high_ground_shoots_over_low_cover_and_the_ledge_covers_from_below() {
+        let map = high_ground();
+        let center = |x: f32, feet: f32| Vec3 { x, y: 0.0, z: feet + 90.0 };
+        // 평지끼리: 낮은 엄폐물이 막는다(예전과 같음)
+        assert!(map.line_blocked(center(1200.0, 0.0), center(2000.0, 0.0)));
+        // 단상 가장자리(x 950)에서 엄폐물 뒤(x 2300)로: 엄폐물 위로 지나간다
+        assert!(!map.line_blocked(center(950.0, 300.0), center(2300.0, 0.0)));
+        // 엄폐물에 바짝 붙은 대상(x 1600)은 여전히 가린다
+        assert!(map.line_blocked(center(950.0, 300.0), center(1600.0, 0.0)));
+        // 아래(x 1300)에서 단상 깊숙이(x 300) 선 사람: 단상 가장자리가 가린다. 가장자리 사람(x 950)은 보인다
+        assert!(map.line_blocked(center(1300.0, 0.0), center(300.0, 300.0)));
+        assert!(!map.line_blocked(center(1300.0, 0.0), center(950.0, 300.0)));
+        assert_eq!(map.surface_height(500.0, 0.0), 300.0);
+        assert_eq!(map.surface_height(1200.0, 0.0), 0.0);
     }
 
     #[test]

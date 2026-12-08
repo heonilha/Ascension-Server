@@ -384,7 +384,12 @@ struct ActiveAttack {
     cancelled: bool,
     /// 판정을 끝낸 플레이어
     resolved: Vec<u32>,
+    /// v20: 투사체 명중(화살·검기 스킬). 근접 높이 제한을 받지 않는다
+    ranged: bool,
 }
+
+/// v20 고지대: 근접·범위 공격은 중심과 대상의 높이 차가 이보다 크면 닿지 않는다(단상 위아래)
+pub(crate) const MELEE_HEIGHT_LIMIT: f32 = 150.0;
 
 impl ActiveAttack {
     fn new(kind: AttackKind, hit_ms: u32, origin: Vec3, center: Vec3, radius: f32, damage: f32) -> ActiveAttack {
@@ -407,6 +412,7 @@ impl ActiveAttack {
             effects: status::Effects::default(),
             cancelled: false,
             resolved: Vec::new(),
+            ranged: false,
         }
     }
 }
@@ -1730,6 +1736,10 @@ impl Room {
         if attack.hit_ms < member.protected_until_ms {
             return; // 부활 직후 보호
         }
+        if !attack.ranged && (position.z - attack.center.z).abs() > MELEE_HEIGHT_LIMIT {
+            log!("방 {} 판정: 공격 {} → {} 높이 차 {:.0}cm로 닿지 않음", team_code, attack.attack_id, member.name, (position.z - attack.center.z).abs());
+            return;
+        }
         if attack.half_angle > 0.0 && attack.line_length <= 0.0 && distance > 1.0 {
             // 부채꼴: 공격 방향과 대상 방향 사이 각이 반각 안이어야 한다.
             let radians = attack.yaw * std::f32::consts::PI / 180.0;
@@ -2223,6 +2233,33 @@ mod tests {
         assert!((member(&room, 3).hp - (MAX_HP - SLASH_DAMAGE * ARMOR5)).abs() < 0.01); // 다른 팀, 방어력
     }
 
+    #[test]
+    fn melee_does_not_reach_across_more_than_150cm_of_height_but_arrows_do() {
+        // v20 고지대: 300cm 단상 위의 적은 아래에서 베어도 맞지 않고, 화살 판정(ranged)은 높이 제한이 없다
+        let hp_after = |feet: f32, ranged: bool| {
+            let mut room = match_room();
+            join(&mut room, 1, 1);
+            join(&mut room, 3, 2);
+            place(&mut room, 1, 0.0, -60.0);
+            place(&mut room, 3, 100.0, 60.0);
+            let index = room.find(3).unwrap();
+            let m = &mut room.members[index];
+            m.position.z = GROUND_Z + feet;
+            m.history.clear();
+            m.history.push_back(PositionSample { server_ms: 0, position: m.position });
+            let center = Vec3 { x: 100.0, y: 0.0, z: GROUND_Z };
+            let mut attack = ActiveAttack::new(AttackKind::Slash, 0, Vec3 { x: 0.0, y: -60.0, z: GROUND_Z }, center, SLASH_RADIUS, SLASH_DAMAGE);
+            attack.attacker_id = 1;
+            attack.attacker_team = 1;
+            attack.ranged = ranged;
+            room.attacks.push(attack);
+            room.update_combat(10_000);
+            member(&room, 3).hp
+        };
+        assert_eq!(hp_after(300.0, false), MAX_HP, "단상 위는 근접이 닿지 않는다");
+        assert!(hp_after(120.0, false) < MAX_HP, "120cm 차이는 닿는다");
+        assert!(hp_after(300.0, true) < MAX_HP, "화살 판정은 높이 제한 없음");
+    }
     #[test]
     fn deaths_in_rounds_1_to_3_respawn_inside_the_zone_after_the_wait() {
         let mut room = match_room();
