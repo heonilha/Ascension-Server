@@ -16,6 +16,9 @@ pub const SKILL_POINT_LAST_LEVEL: u8 = 12;
 pub const AWAKENING_LEVELS: [u8; 2] = [15, 17];
 /// 레벨업 한 번에 받는 스탯 포인트
 pub const STAT_POINTS_PER_LEVEL: u16 = 3;
+/// 데모 서버의 시작 레벨(`--start-level`, 기본 12): 시험하기 쉽게 스킬 포인트 12개를 모두 받은 채 시작한다.
+/// 기획(1레벨 시작)은 `--start-level 1`.
+pub const DEMO_START_LEVEL: u8 = 12;
 /// 몬스터 종류별 처치 경험치: 0 망령 검병, 1 폭주 망령, 2 망령 지휘관, 3 황금 고블린(골드로 받음),
 /// v21: 4 야수, 5 우두머리, 6 골렘, 7 골렘 정예, 8 정령, 9 정령 정예, 10 독거미, 11 독거미 정예
 pub const MONSTER_XP: [u32; 12] = [8, 12, 40, 0, 6, 40, 30, 75, 14, 45, 14, 45];
@@ -61,6 +64,13 @@ impl Default for Progress {
 }
 
 impl Progress {
+    /// `level` 레벨 0 경험치에서 시작하는 진행(그 레벨까지 받는 포인트를 모두 받은 상태). 0·1은 기본값.
+    pub fn at_level(level: u8) -> Self {
+        let mut p = Progress::default();
+        p.gain(total_xp_for(level.clamp(1, MAX_LEVEL)));
+        p
+    }
+
     /// 경험치를 더하고 오른 레벨 수를 돌려준다. 최대 레벨에서는 경험치가 더 쌓이지 않는다.
     pub fn gain(&mut self, amount: u32) -> u8 {
         let mut gained = 0;

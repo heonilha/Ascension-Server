@@ -11,11 +11,13 @@
 use asc_protocol::{ModeRules, RoomMode, MAX_MATCH_PLAYERS, MAX_PRACTICE_PLAYERS};
 
 /// v14(기획 D-18): 회피는 무적 없이 자리만 피한다(3m 구르기), 재사용 대기 5초. 두 모드 같다.
+/// v23 데모: 재사용 대기를 구르기 길이(650ms)로 줄였다(사실상 없음). 기획값으로 돌리려면 5000.
+pub const DODGE_COOLDOWN_MS: u16 = 650;
 /// 판정 유예(명중 시각 + 허용 되감기)는 그대로 둔다: 명중 순간 대상이 있던 위치를 한쪽 지연만큼 늦게 도착한 표본으로 찾기 때문이다.
 /// 연습 방: 지연이 큰 사람에게 관대하게 200ms까지 되감는다.
-pub const PRACTICE_RULES: ModeRules = ModeRules { iframe_ms: 0, rewind_cap_ms: 200, dodge_cooldown_ms: 5000, attack_windup_ms: 0 };
+pub const PRACTICE_RULES: ModeRules = ModeRules { iframe_ms: 0, rewind_cap_ms: 200, dodge_cooldown_ms: DODGE_COOLDOWN_MS, attack_windup_ms: 0 };
 /// 매치(PvP): 되감기 상한 100ms. 공격 준비 0.35초는 상대가 예고를 보고 피할 시간이다.
-pub const MATCH_RULES: ModeRules = ModeRules { iframe_ms: 0, rewind_cap_ms: 100, dodge_cooldown_ms: 5000, attack_windup_ms: 350 };
+pub const MATCH_RULES: ModeRules = ModeRules { iframe_ms: 0, rewind_cap_ms: 100, dodge_cooldown_ms: DODGE_COOLDOWN_MS, attack_windup_ms: 350 };
 
 /// 왕복 시간의 절반에 더하는 여유(지연 흔들림).
 pub const JITTER_MARGIN_MS: u32 = 30;
@@ -102,7 +104,7 @@ mod tests {
         for rules in [PRACTICE_RULES, MATCH_RULES] {
             assert!(!in_iframe(&rules, 1000, 1000));
             assert!(!in_iframe(&rules, 1000, 1100));
-            assert_eq!({ rules.dodge_cooldown_ms }, 5000);
+            assert_eq!({ rules.dodge_cooldown_ms }, DODGE_COOLDOWN_MS);
         }
     }
 }

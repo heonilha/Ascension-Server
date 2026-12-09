@@ -125,6 +125,8 @@ pub struct RoomOptions {
     pub map: Option<Arc<CollisionMap>>,
     /// 매치 팀 기지 원의 반지름(cm). 없으면 맵의 기지 자리(TEAM_BASE_RADIUS). 봇 시험이 두 팀을 가까이 세울 때만 쓴다.
     pub base_radius: Option<f32>,
+    /// 시작 레벨(데모 `--start-level`, 0·1 = 기획대로 1레벨). 판을 새로 시작할 때도 이 레벨로 돌아간다.
+    pub start_level: u8,
 }
 
 pub enum RoomCommand {
@@ -748,7 +750,7 @@ impl Room {
             protected_until_ms: 0,
             respawn_at_ms: None,
             eliminated: false,
-            progress: Progress::default(),
+            progress: Progress::at_level(self.options.start_level),
             rtt_ms: 0,
             dodges: VecDeque::new(),
             last_attack_ms: 0,
@@ -866,7 +868,7 @@ impl Room {
     /// 한 판을 새로 시작할 때 모두 1레벨로
     fn reset_progress(&mut self) {
         for member in &mut self.members {
-            member.progress = Progress::default();
+            member.progress = Progress::at_level(self.options.start_level);
             member.gold = 0;
             member.loadout = Loadout::default();
             member.last_combat_ms = None;

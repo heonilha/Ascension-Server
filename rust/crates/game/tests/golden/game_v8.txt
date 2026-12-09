@@ -1,4 +1,4 @@
-# game golden: protocol v22, 2269 obstacles
+# game golden: protocol v23, 2269 obstacles
 collision grid blocked 124 high 86 solid 163 pushed 163 hash fb85bf95
 collision pairs sweep 884 line 758 hash ecfdd6e5
 monsters tick 50 count 10 killed 2 waves 2 hash 8287c214

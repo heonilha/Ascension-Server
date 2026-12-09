@@ -24,7 +24,7 @@ pub const GROUND_Z: f32 = 90.0;
 pub const DODGE_TICKS: i32 = 39;
 pub const DODGE_DISTANCE: f32 = 300.0;
 /// 재사용 대기 5초(v14). 서버 실제 시간 검사보다 2틱 짧다
-pub const DODGE_COOLDOWN_TICKS: i32 = TICK_RATE * 5 - 2;
+pub const DODGE_COOLDOWN_TICKS: i32 = DODGE_TICKS - 2;
 /// `InputCommand::flags`의 회피 비트
 pub const INPUT_DODGE: u8 = 1;
 /// v20 고지대: `InputCommand::flags`의 점프 비트(땅에서만)

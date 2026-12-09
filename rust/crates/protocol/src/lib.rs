@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(not(target_endian = "little"))]
 compile_error!("프로토콜은 리틀 엔디언 전용이다.");
 
-pub const VERSION: u16 = 22;
+pub const VERSION: u16 = 23;
 /// v21 정령 구체·거미줄 속도(cm/s). C++ `kMonsterBoltSpeed`와 같다
 pub const MONSTER_BOLT_SPEED: f32 = 1100.0;
 pub const MAX_PACKET_SIZE: u16 = 4096;

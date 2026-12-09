@@ -37,8 +37,9 @@ namespace asc::move
     // 회피: 0.65초(39틱) 동안 300cm. 거리 곡선은 1인 데모와 같다(천천히 시작·끝).
     inline constexpr int kDodgeTicks = 39;
     inline constexpr float kDodgeDistance = 300.f;
-    // 재사용 대기 5초(v14, 기획 D-18). 클라이언트 실제 시간 검사(5.0초)가 항상 더 엄격하도록 2틱 짧게 둔다.
-    inline constexpr int kDodgeCooldownTicks = kTickRate * 5 - 2;
+    // v23 데모: 재사용 대기 없음(구르기가 끝나면 바로 다시 구른다). 값은 구르기 길이(0.65초)이고, 클라이언트 실제 시간
+    // 검사(0.65초)가 항상 더 엄격하도록 2틱 짧게 둔다. 기획 D-18의 5초로 돌리려면 kTickRate * 5 - 2와 서버 규칙 5000ms.
+    inline constexpr int kDodgeCooldownTicks = kDodgeTicks - 2;
 
     // v20 고지대: 걸어서 오르는 한 칸 높이, 중력·점프(UE 기본값), 캡슐 전체 높이
     inline constexpr float kStepUp = 45.f;

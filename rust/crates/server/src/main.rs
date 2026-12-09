@@ -48,6 +48,7 @@ fn run() -> ExitCode {
         xp_scale: 1.0,
         map: None,
         base_radius: None,
+        start_level: asc_game::progression::DEMO_START_LEVEL,
     };
     let mut time_scale = 1.0f32;
     let mut rift_time_scale: Option<f32> = None;
@@ -69,6 +70,7 @@ fn run() -> ExitCode {
             "--match-rift-time-scale" => rift_time_scale = value.parse().ok(),
             "--match-start-teams" => start_teams = value.parse().unwrap_or(start_teams),
             "--match-xp-scale" => options.xp_scale = value.parse().unwrap_or(1.0),
+            "--start-level" => options.start_level = value.parse().unwrap_or(1),
             "--match-base-radius" => options.base_radius = value.parse().ok(),
             "--map" => map_path = (value != "none").then(|| PathBuf::from(value)),
             "--max-sessions" => limits.max_sessions = value.parse().unwrap_or(limits.max_sessions),
