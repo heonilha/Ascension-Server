@@ -16,8 +16,9 @@ pub const SKILL_POINT_LAST_LEVEL: u8 = 12;
 pub const AWAKENING_LEVELS: [u8; 2] = [15, 17];
 /// 레벨업 한 번에 받는 스탯 포인트
 pub const STAT_POINTS_PER_LEVEL: u16 = 3;
-/// 몬스터 종류(0 망령 검병, 1 폭주 망령, 2 망령 지휘관)별 처치 경험치
-pub const MONSTER_XP: [u32; 3] = [8, 12, 40];
+/// 몬스터 종류별 처치 경험치: 0 망령 검병, 1 폭주 망령, 2 망령 지휘관, 3 황금 고블린(골드로 받음),
+/// v21: 4 야수, 5 우두머리, 6 골렘, 7 골렘 정예, 8 정령, 9 정령 정예, 10 독거미, 11 독거미 정예
+pub const MONSTER_XP: [u32; 12] = [8, 12, 40, 0, 6, 40, 30, 75, 14, 45, 14, 45];
 
 /// `level`에서 다음 레벨까지 필요한 경험치. 최대 레벨이면 0.
 pub fn xp_to_next(level: u8) -> u32 {

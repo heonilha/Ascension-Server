@@ -15,6 +15,7 @@ fn load() -> Arc<CollisionMap> {
 /// 증원을 끈 방
 fn field(map: &Arc<CollisionMap>) -> MonsterField {
     let mut field = MonsterField::new(Some(map.clone()), 1, 0);
+    field.set_legacy_spawning(true); // 망령 3종 규칙(C++ 원본과 같은 증원)
     field.set_spawning(false);
     field
 }
@@ -258,6 +259,7 @@ fn wave_blocked_by_column() {
 fn spawning_fills_to_cap_and_refills() {
     let map = load();
     let mut field = MonsterField::new(Some(map.clone()), 20261114, 0);
+    field.set_legacy_spawning(true); // 망령 3종 규칙(C++ 원본과 같은 증원)
     let mut now = 0;
     let (mut max_count, mut known, mut cap_at_ms) = (0usize, 0usize, 0u32);
     let mut spawn_ok = true;
@@ -298,6 +300,7 @@ fn spawn_positions_follow_rules() {
     let map = load();
     for seed in 1..=20 {
         let mut field = MonsterField::new(Some(map.clone()), seed, 0);
+        field.set_legacy_spawning(true); // 망령 3종 규칙(C++ 원본과 같은 증원)
         let players = [player(1, -750.0, 0.0), player(2, 600.0, 400.0)];
         let mut events = MonsterEvents::default();
         // 첫 보충(1초)이 일어나는 틱 하나만 돌린다. dt 0이라 생긴 자리에서 움직이지 않는다.
@@ -320,6 +323,7 @@ fn spawn_positions_follow_rules() {
 fn idle_without_living_players() {
     let map = load();
     let mut field = MonsterField::new(Some(map.clone()), 3, 0);
+    field.set_legacy_spawning(true); // 망령 3종 규칙(C++ 원본과 같은 증원)
     let mut now = 0;
     let id = field.spawn_at(0, 600.0, 0.0, now).id;
     run(&mut field, &mut now, 5.0, &[MonsterPlayer { id: 1, x: 0.0, y: 0.0, alive: false, zone: 0 }], |_, _, _| {});
@@ -331,6 +335,7 @@ fn idle_without_living_players() {
 #[test]
 fn without_map_monsters_stay_inside_arena() {
     let mut field = MonsterField::new(None, 5, 0);
+    field.set_legacy_spawning(true); // 망령 3종 규칙(C++ 원본과 같은 증원)
     let mut now = 0;
     let players = [player(1, 4900.0, 4900.0)];
     let mut inside = true;

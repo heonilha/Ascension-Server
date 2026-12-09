@@ -15,7 +15,7 @@
 
 namespace asc::proto
 {
-    inline constexpr std::uint16_t kVersion = 20;
+    inline constexpr std::uint16_t kVersion = 21;
     inline constexpr std::uint16_t kMaxPacketSize = 4096;
     inline constexpr std::size_t kNameLength = 32;     // UTF-8, 널 문자 포함
     inline constexpr std::uint8_t kMaxPracticePlayers = 3; // 연습 방 최대 인원
@@ -129,7 +129,14 @@ namespace asc::proto
         Wave = 5,          // 플레이어 일반 검기(C_Attack). 몬스터를 친다
         HeavyWave = 6,     // 플레이어 충전 검기(C_Attack). charge 0~1
         Arrow = 7,         // v16: 활 기본 공격(C_Attack). charge = 당긴 정도 0~1. S_AttackStart로 알릴 때 radius = 화살 속도(cm/s), halfAngle = 사거리(cm)
+        MonsterSlam = 8,   // v21 골렘 정예 내려찍기: center 중심 radius 원(바닥 예고)
+        MonsterBolt = 9,   // v21 정령 구체: hitServerMs에 center(목표 지점)에 닿는다. 몬스터 자리에서 kMonsterBoltSpeed로 날아간다
+        MonsterWeb = 10,   // v21 정예 독거미 거미줄(MonsterBolt와 같고 맞으면 둔화)
+        MonsterPool = 11,  // v21 독거미 독 장판: hitServerMs에 center에 떨어져 halfAngle초 동안 남는다(장판 피해도 이 종류)
+        MonsterHowl = 12,  // v21 야수 우두머리 포효(피해 없음): radius 안 무리의 공격이 빨라진다
+        MonsterBlink = 13, // v21 정예 정령 순간이동: center = 새 자리(피해 없음)
     };
+    inline constexpr float kMonsterBoltSpeed = 1100.f; // v21 정령 구체·거미줄 속도(cm/s)
 
     enum class HitResult : std::uint8_t
     {
@@ -459,13 +466,14 @@ namespace asc::proto
         Dash = 3,    // 폭주 망령 돌진
         Recover = 4, // 공격 뒤 빈틈
         Stagger = 5, // 피격 경직(넉백 중)
+        Burrowed = 6, // v21 땅속 매복(독거미): 보이지 않고 맞지 않는다
     };
 
     // 위치는 cm 정수, 방향은 360도를 256단계로 줄여 보낸다(몬스터 48마리 × 20Hz).
     struct MonsterEntry
     {
         std::uint16_t id;
-        std::uint8_t kind; // 0 망령 검병, 1 폭주 망령, 2 망령 지휘관, 3 황금 고블린(v9)
+        std::uint8_t kind; // 0 망령 검병, 1 폭주 망령, 2 망령 지휘관, 3 황금 고블린(v9), v21: 4 야수, 5 야수 우두머리, 6 골렘, 7 골렘 정예, 8 정령, 9 정령 정예, 10 독거미, 11 독거미 정예
         MonsterState state;
         std::int16_t x, y;
         std::uint8_t yaw; // 도 = yaw × 360 / 256

@@ -1,0 +1,381 @@
+//! v21 몬스터 계열(기획: 야수 무리·골렘·정령·독거미, 각 일반·정예). `monsters.rs`의 하위 모듈이다.
+//!
+//! | 종류 | 일반 | 정예 |
+//! |---|---|---|
+//! | 야수(4·5) | 3마리 무리, 빠른 물기 | 우두머리: 포효로 무리의 공격이 빨라진다. 우두머리가 죽으면 무리가 약해지고 도망친다 |
+//! | 골렘(6·7) | 혼자, 느리고 단단, 넓은 내려치기. 마법 약점 | 바닥 원 예고 내려찍기, 뒤 3초 코어 노출(추가 피해) |
+//! | 정령(8·9) | 거리를 두고 구체를 쏜다. 물리 약점 | 가까이 오면 순간이동으로 거리를 벌린다 |
+//! | 독거미(10·11) | 땅속 매복(안 보이고 안 맞음), 다가오면 나와 물기·독 장판 | 거미줄(맞으면 둔화) |
+//!
+//! 수치는 임시(플레이 시험으로 조정). 정예는 경직되지 않는다. 피해 판정·회피는 방이 한다(`Strike`).
+
+use super::{distance, walk, Monster, MonsterEvents, MonsterPlayer, Strike, Tell, Terrain, DEGREES};
+use asc_protocol::MonsterState;
+
+/// 종류 번호와 수치. 배열은 [야수, 우두머리, 골렘, 골렘 정예, 정령, 정령 정예, 독거미, 독거미 정예]
+pub mod family {
+    pub const BEAST: u8 = 4;
+    pub const ALPHA: u8 = 5;
+    pub const GOLEM: u8 = 6;
+    pub const GOLEM_ELITE: u8 = 7;
+    pub const SPIRIT: u8 = 8;
+    pub const SPIRIT_ELITE: u8 = 9;
+    pub const SPIDER: u8 = 10;
+    pub const SPIDER_ELITE: u8 = 11;
+
+    pub fn is_family(kind: u8) -> bool {
+        (BEAST..=SPIDER_ELITE).contains(&kind)
+    }
+    /// 정예(망령 지휘관 2 포함)
+    pub fn is_elite(kind: u8) -> bool {
+        matches!(kind, 2 | ALPHA | GOLEM_ELITE | SPIRIT_ELITE | SPIDER_ELITE)
+    }
+    pub fn index(kind: u8) -> usize {
+        (kind - BEAST) as usize
+    }
+
+    pub const MAX_HP: [f32; 8] = [45.0, 170.0, 220.0, 520.0, 60.0, 180.0, 70.0, 200.0];
+    /// 추적 속도(cm/s). 플레이어 기본 이동은 약 400
+    pub const SPEED: [f32; 8] = [330.0, 300.0, 150.0, 140.0, 190.0, 200.0, 230.0, 230.0];
+
+    // 부채꼴 근접(물기·내려치기). 0은 쓰지 않음
+    pub const MELEE_TRIGGER: [f32; 8] = [140.0, 165.0, 200.0, 0.0, 0.0, 0.0, 140.0, 140.0];
+    pub const MELEE_RANGE: [f32; 8] = [150.0, 185.0, 230.0, 0.0, 0.0, 0.0, 150.0, 150.0];
+    pub const MELEE_HALF_ANGLE: [f32; 8] = [50.0, 55.0, 70.0, 0.0, 0.0, 0.0, 50.0, 50.0];
+    pub const MELEE_DAMAGE: [f32; 8] = [6.0, 14.0, 20.0, 0.0, 0.0, 0.0, 8.0, 11.0];
+    pub const MELEE_TELL_MS: [u32; 8] = [380, 520, 950, 0, 0, 0, 450, 450];
+    pub const MELEE_RECOVER_MS: [u32; 8] = [450, 800, 1300, 0, 0, 0, 600, 600];
+
+    // 야수 우두머리 포효
+    pub const HOWL_TRIGGER: f32 = 900.0;
+    pub const HOWL_TELL_MS: u32 = 800;
+    pub const HOWL_RADIUS: f32 = 1500.0;
+    pub const HOWL_COOLDOWN_MS: u32 = 14_000;
+    pub const HOWL_RECOVER_MS: u32 = 300;
+    /// 포효 효과: 무리의 예고·빈틈 시간 × 0.6, 8초
+    pub const FRENZY_MS: u32 = 8000;
+    pub const FRENZY_SCALE: f32 = 0.6;
+    /// 우두머리를 잃은 무리: 피해 × 0.6, 4초 도망
+    pub const ROUTED_DAMAGE: f32 = 0.6;
+    pub const FLEE_MS: u32 = 4000;
+
+    // 골렘 정예 내려찍기
+    pub const SLAM_TRIGGER: f32 = 520.0;
+    pub const SLAM_RADIUS: f32 = 320.0;
+    pub const SLAM_TELL_MS: u32 = 1400;
+    pub const SLAM_DAMAGE: f32 = 32.0;
+    /// 내려찍은 뒤 코어 노출: 3초 동안 서 있고 받는 피해 1.5배
+    pub const EXPOSED_MS: u32 = 3000;
+    pub const EXPOSED_SCALE: f32 = 1.5;
+
+    // 정령 구체([일반, 정예])
+    pub const BOLT_SIGHT: f32 = 1300.0;
+    pub const KEEP_NEAR: f32 = 500.0;
+    pub const KEEP_FAR: f32 = 850.0;
+    pub const BOLT_TELL_MS: [u32; 2] = [650, 480];
+    pub const BOLT_RADIUS: f32 = 70.0;
+    pub const BOLT_DAMAGE: [f32; 2] = [9.0, 12.0];
+    pub const BOLT_COOLDOWN_MS: [u32; 2] = [1900, 1500];
+    pub const BOLT_RECOVER_MS: u32 = 350;
+    pub const BOLT_SPEED: f32 = asc_protocol::MONSTER_BOLT_SPEED;
+    // 정예 정령 순간이동
+    pub const BLINK_TRIGGER: f32 = 330.0;
+    pub const BLINK_DISTANCE: f32 = 650.0;
+    pub const BLINK_COOLDOWN_MS: u32 = 6000;
+    pub const BLINK_RECOVER_MS: u32 = 250;
+
+    // 독거미
+    pub const AMBUSH_RADIUS: f32 = 420.0;
+    pub const EMERGE_MS: u32 = 550;
+    pub const POOL_TRIGGER: f32 = 750.0;
+    pub const POOL_TELL_MS: u32 = 700;
+    /// 던진 독이 떨어지기까지
+    pub const POOL_FLIGHT_MS: u32 = 350;
+    pub const POOL_RADIUS: f32 = 190.0;
+    /// 장판이 남는 시간·피해 간격·한 번 피해
+    pub const POOL_MS: u32 = 5000;
+    pub const POOL_TICK_MS: u32 = 500;
+    pub const POOL_TICK_DAMAGE: f32 = 3.0;
+    pub const POOL_COOLDOWN_MS: u32 = 6500;
+    pub const POOL_RECOVER_MS: u32 = 500;
+    // 정예 독거미 거미줄
+    pub const WEB_TRIGGER: f32 = 800.0;
+    pub const WEB_TELL_MS: u32 = 600;
+    pub const WEB_RADIUS: f32 = 60.0;
+    pub const WEB_DAMAGE: f32 = 4.0;
+    /// 이동 입력 상한 0.45, 2.5초
+    pub const WEB_SLOW: f32 = 0.45;
+    pub const WEB_SLOW_MS: u32 = 2500;
+    pub const WEB_COOLDOWN_MS: u32 = 7000;
+}
+use family::*;
+
+/// 우두머리 포효가 끝났다: 그 무리 중 (x, y) 반경 안 야수의 공격이 `until`까지 빨라진다
+pub(super) struct Howl {
+    pub pack: u32,
+    pub until: u32,
+    pub x: f32,
+    pub y: f32,
+}
+
+fn reached(now_ms: u32, at_ms: u32) -> bool {
+    (now_ms.wrapping_sub(at_ms) as i32) >= 0
+}
+
+fn active(until_ms: u32, now_ms: u32) -> bool {
+    until_ms != 0 && !reached(now_ms, until_ms)
+}
+
+/// 할 일이 없을 때의 상태(독거미는 땅속으로)
+pub(super) fn rest_state(kind: u8) -> MonsterState {
+    if kind == SPIDER || kind == SPIDER_ELITE {
+        MonsterState::Burrowed
+    } else {
+        MonsterState::Idle
+    }
+}
+
+/// 땅속 독거미: 같은 구역 플레이어가 가까이(보이는 곳) 오면 나온다(캠프면 그 사람을 쫓는다)
+pub(super) fn ambush(terrain: Terrain, m: &mut Monster, now_ms: u32, players: &[MonsterPlayer]) {
+    let mut nearest: Option<&MonsterPlayer> = None;
+    let mut best = AMBUSH_RADIUS;
+    for p in players {
+        let d = distance(p.x, p.y, m.x, m.y);
+        if p.alive && p.zone == m.zone && d <= best && terrain.line_of_sight(m.x, m.y, p.x, p.y) {
+            best = d;
+            nearest = Some(p);
+        }
+    }
+    let Some(p) = nearest else { return };
+    if m.home.is_some() {
+        m.aggro = Some(p.id);
+    }
+    m.yaw = (p.y - m.y).atan2(p.x - m.x) * DEGREES;
+    m.phase = MonsterState::Recover; // 나오는 동작
+    m.deadline_ms = now_ms.wrapping_add(EMERGE_MS);
+    m.skill_ready_ms = m.deadline_ms;
+}
+
+fn speed(m: &Monster) -> f32 {
+    SPEED[index(m.kind)] * m.slow_factor
+}
+
+/// 예고 시작: (aim_x, aim_y)를 본다. 예고는 `tell_ms` 뒤에 끝나고 피해는 `hit_ms`에 판정한다
+#[allow(clippy::too_many_arguments)]
+fn tell(m: &mut Monster, aim_x: f32, aim_y: f32, start_ms: u32, tell_ms: u32, hit_ms: u32, strike: Strike, events: &mut MonsterEvents) {
+    let (dx, dy) = (aim_x - m.x, aim_y - m.y);
+    let length = dx.hypot(dy);
+    if length > 1e-3 {
+        m.dir_x = dx / length;
+        m.dir_y = dy / length;
+    }
+    m.yaw = m.dir_y.atan2(m.dir_x) * DEGREES;
+    m.phase = MonsterState::Tell;
+    m.deadline_ms = start_ms.wrapping_add(tell_ms);
+    m.pending = strike;
+    events.tells.push(Tell { monster_id: m.id, kind: m.kind, cancel: false, x: m.x, y: m.y, yaw: m.yaw, start_ms, hit_ms, power: m.power, strike });
+}
+
+/// 부채꼴 근접(포효 효과·도주 무리 반영)
+fn melee(m: &mut Monster, target: &MonsterPlayer, now_ms: u32, events: &mut MonsterEvents) {
+    let i = index(m.kind);
+    let scale = if active(m.frenzy_until_ms, now_ms) { FRENZY_SCALE } else { 1.0 };
+    let tell_ms = (MELEE_TELL_MS[i] as f32 * scale) as u32;
+    let damage = MELEE_DAMAGE[i] * if m.routed { ROUTED_DAMAGE } else { 1.0 };
+    let strike = Strike::Arc { range: MELEE_RANGE[i], half_angle: MELEE_HALF_ANGLE[i], damage };
+    tell(m, target.x, target.y, now_ms, tell_ms, now_ms.wrapping_add(tell_ms), strike, events);
+}
+
+/// 투사체(정령 구체·거미줄): 예고가 끝나면 날아가 목표 지점에 닿는다
+#[allow(clippy::too_many_arguments)]
+fn shoot(m: &mut Monster, target: &MonsterPlayer, distance_to: f32, now_ms: u32, tell_ms: u32, radius: f32, damage: f32, web: bool, events: &mut MonsterEvents) {
+    let travel_ms = (distance_to / BOLT_SPEED * 1000.0) as u32;
+    let strike = Strike::Bolt { x: target.x, y: target.y, radius, damage, web };
+    tell(m, target.x, target.y, now_ms, tell_ms, now_ms.wrapping_add(tell_ms + travel_ms), strike, events);
+}
+
+/// 대상이 있는 계열 몬스터의 한 틱(경직·캠프 귀환은 `update_monster`가 먼저 본다)
+#[allow(clippy::too_many_arguments)]
+pub(super) fn act(terrain: Terrain, m: &mut Monster, target: &MonsterPlayer, dist: f32, now_ms: u32, dt: f32, events: &mut MonsterEvents) -> Option<Howl> {
+    let (to_x, to_y) = (target.x - m.x, target.y - m.y);
+    // 우두머리를 잃은 무리: 잠시 도망친다
+    if m.flee_until_ms != 0 {
+        if reached(now_ms, m.flee_until_ms) {
+            m.flee_until_ms = 0;
+        } else {
+            if m.phase == MonsterState::Tell {
+                events.tells.push(Tell::canceled(m));
+            }
+            m.phase = MonsterState::Chase;
+            walk(terrain, m, -to_x, -to_y, speed(m) * 1.1, dt);
+            return None;
+        }
+    }
+    match m.phase {
+        MonsterState::Idle | MonsterState::Chase => {
+            m.phase = MonsterState::Chase;
+            decide(terrain, m, target, dist, now_ms, dt, events);
+            None
+        }
+        MonsterState::Tell => {
+            if !reached(now_ms, m.deadline_ms) {
+                return None;
+            }
+            finish(m, now_ms)
+        }
+        MonsterState::Recover => {
+            if reached(now_ms, m.deadline_ms) {
+                m.phase = MonsterState::Chase;
+                return None;
+            }
+            match m.kind {
+                BEAST | ALPHA if dist > 170.0 => walk(terrain, m, to_x, to_y, speed(m), dt),
+                SPIRIT | SPIRIT_ELITE => keep_distance(terrain, m, target, dist, dt),
+                _ => {}
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn decide(terrain: Terrain, m: &mut Monster, target: &MonsterPlayer, dist: f32, now_ms: u32, dt: f32, events: &mut MonsterEvents) {
+    let i = index(m.kind);
+    let sight = terrain.line_of_sight(m.x, m.y, target.x, target.y);
+    let (to_x, to_y) = (target.x - m.x, target.y - m.y);
+    match m.kind {
+        ALPHA if dist < HOWL_TRIGGER && reached(now_ms, m.skill_ready_ms) => {
+            m.skill_ready_ms = now_ms.wrapping_add(HOWL_COOLDOWN_MS);
+            let strike = Strike::Howl { radius: HOWL_RADIUS };
+            tell(m, target.x, target.y, now_ms, HOWL_TELL_MS, now_ms.wrapping_add(HOWL_TELL_MS), strike, events);
+        }
+        GOLEM_ELITE => {
+            if dist < SLAM_TRIGGER && sight {
+                // 대상이 지금 선 자리에 바닥 원을 예고한다(벗어나면 피한다)
+                let strike = Strike::Slam { x: target.x, y: target.y, radius: SLAM_RADIUS, damage: SLAM_DAMAGE };
+                tell(m, target.x, target.y, now_ms, SLAM_TELL_MS, now_ms.wrapping_add(SLAM_TELL_MS), strike, events);
+            } else {
+                walk(terrain, m, to_x, to_y, speed(m), dt);
+            }
+        }
+        SPIRIT | SPIRIT_ELITE => {
+            let e = (m.kind == SPIRIT_ELITE) as usize;
+            if e == 1 && dist < BLINK_TRIGGER && reached(now_ms, m.skill_ready_ms) && blink(terrain, m, target, now_ms, events) {
+                return;
+            }
+            if dist <= BOLT_SIGHT && sight && reached(now_ms, m.skill2_ready_ms) {
+                m.skill2_ready_ms = now_ms.wrapping_add(BOLT_COOLDOWN_MS[e]);
+                shoot(m, target, dist, now_ms, BOLT_TELL_MS[e], BOLT_RADIUS, BOLT_DAMAGE[e], false, events);
+            } else {
+                keep_distance(terrain, m, target, dist, dt);
+            }
+        }
+        _ => {
+            // 야수·우두머리·골렘·독거미: 가까우면 물기·내려치기
+            if dist < MELEE_TRIGGER[i] && sight {
+                melee(m, target, now_ms, events);
+            } else if m.kind == SPIDER_ELITE && dist < WEB_TRIGGER && sight && reached(now_ms, m.skill2_ready_ms) {
+                m.skill2_ready_ms = now_ms.wrapping_add(WEB_COOLDOWN_MS);
+                shoot(m, target, dist, now_ms, WEB_TELL_MS, WEB_RADIUS, WEB_DAMAGE, true, events);
+            } else if (m.kind == SPIDER || m.kind == SPIDER_ELITE) && dist < POOL_TRIGGER && sight && reached(now_ms, m.skill_ready_ms) {
+                m.skill_ready_ms = now_ms.wrapping_add(POOL_COOLDOWN_MS);
+                let strike = Strike::Pool { x: target.x, y: target.y, radius: POOL_RADIUS };
+                tell(m, target.x, target.y, now_ms, POOL_TELL_MS, now_ms.wrapping_add(POOL_TELL_MS + POOL_FLIGHT_MS), strike, events);
+            } else {
+                walk(terrain, m, to_x, to_y, speed(m), dt);
+            }
+        }
+    }
+}
+
+/// 예고가 끝났다: 빈틈으로 넘어간다(피해는 방이 이미 예약했다)
+fn finish(m: &mut Monster, now_ms: u32) -> Option<Howl> {
+    let i = index(m.kind);
+    let end = m.deadline_ms;
+    let mut howl = None;
+    let recover_ms = match m.pending {
+        Strike::Arc { .. } => {
+            let scale = if active(m.frenzy_until_ms, now_ms) { FRENZY_SCALE } else { 1.0 };
+            (MELEE_RECOVER_MS[i] as f32 * scale) as u32
+        }
+        Strike::Slam { .. } => {
+            m.exposed_until_ms = end.wrapping_add(EXPOSED_MS);
+            EXPOSED_MS
+        }
+        Strike::Bolt { .. } => BOLT_RECOVER_MS,
+        Strike::Pool { .. } => POOL_RECOVER_MS,
+        Strike::Howl { .. } => {
+            howl = m.pack.map(|pack| Howl { pack, until: end.wrapping_add(FRENZY_MS), x: m.x, y: m.y });
+            HOWL_RECOVER_MS
+        }
+        Strike::Blink | Strike::Legacy => 0,
+    };
+    m.pending = Strike::Legacy;
+    m.phase = MonsterState::Recover;
+    m.deadline_ms = end.wrapping_add(recover_ms);
+    howl
+}
+
+/// 정령: 가까우면 물러나고, 멀거나 안 보이면 다가간다
+fn keep_distance(terrain: Terrain, m: &mut Monster, target: &MonsterPlayer, dist: f32, dt: f32) {
+    let (to_x, to_y) = (target.x - m.x, target.y - m.y);
+    if dist < KEEP_NEAR {
+        walk(terrain, m, -to_x, -to_y, speed(m), dt);
+        m.yaw = to_y.atan2(to_x) * DEGREES; // 물러나면서도 대상을 본다
+    } else if dist > KEEP_FAR || !terrain.line_of_sight(m.x, m.y, target.x, target.y) {
+        walk(terrain, m, to_x, to_y, speed(m), dt);
+    } else {
+        m.yaw = to_y.atan2(to_x) * DEGREES;
+    }
+}
+
+/// 정예 정령 순간이동: 대상 반대쪽(막혔으면 옆으로 꺾어) 6.5m. 갈 곳이 없으면 false
+fn blink(terrain: Terrain, m: &mut Monster, target: &MonsterPlayer, now_ms: u32, events: &mut MonsterEvents) -> bool {
+    let (mut ax, mut ay) = (m.x - target.x, m.y - target.y);
+    let length = ax.hypot(ay).max(1.0);
+    ax /= length;
+    ay /= length;
+    let (half_w, half_d) = terrain.half();
+    for degrees in [0.0f32, 45.0, -45.0, 90.0, -90.0] {
+        let (c, s) = ((degrees / DEGREES).cos(), (degrees / DEGREES).sin());
+        let (dx, dy) = (ax * c - ay * s, ax * s + ay * c);
+        let (x, y) = (m.x + dx * BLINK_DISTANCE, m.y + dy * BLINK_DISTANCE);
+        if x.abs() > half_w - 100.0 || y.abs() > half_d - 100.0 || terrain.overlaps(x, y, super::t::RADIUS) {
+            continue;
+        }
+        m.x = x;
+        m.y = y;
+        m.yaw = (target.y - y).atan2(target.x - x) * DEGREES;
+        m.skill_ready_ms = now_ms.wrapping_add(BLINK_COOLDOWN_MS);
+        m.phase = MonsterState::Recover;
+        m.deadline_ms = now_ms.wrapping_add(BLINK_RECOVER_MS);
+        events.tells.push(Tell { monster_id: m.id, kind: m.kind, cancel: false, x, y, yaw: m.yaw, start_ms: now_ms, hit_ms: now_ms, power: m.power, strike: Strike::Blink });
+        return true;
+    }
+    false
+}
+
+/// 포효: 그 무리 중 반경 안 야수(우두머리 포함)의 공격이 빨라진다
+pub(super) fn frenzy(monsters: &mut [Monster], howl: &Howl) {
+    for m in monsters.iter_mut() {
+        if m.pack == Some(howl.pack) && (m.kind == BEAST || m.kind == ALPHA) && distance(m.x, m.y, howl.x, howl.y) <= HOWL_RADIUS {
+            m.frenzy_until_ms = howl.until;
+        }
+    }
+}
+
+/// 우두머리가 죽었다: 무리가 약해지고(피해 감소) 잠시 도망친다
+pub(super) fn rout(monsters: &mut [Monster], pack: u32, now_ms: u32, events: &mut MonsterEvents) {
+    for m in monsters.iter_mut() {
+        if m.pack != Some(pack) || m.kind != BEAST {
+            continue;
+        }
+        if m.phase == MonsterState::Tell {
+            events.tells.push(Tell::canceled(m));
+            m.phase = MonsterState::Chase;
+        }
+        m.routed = true;
+        m.frenzy_until_ms = 0;
+        m.flee_until_ms = now_ms.wrapping_add(FLEE_MS);
+    }
+}

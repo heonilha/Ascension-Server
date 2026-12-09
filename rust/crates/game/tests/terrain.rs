@@ -36,7 +36,8 @@ fn field_layout_areas() {
     assert!(layout.has_rift());
     let arena = layout.rift_arena.unwrap();
     assert_eq!((arena.x, arena.y, arena.radius), (0.0, 27000.0, 1000.0));
-    assert_eq!(layout.camps.iter().map(|c| c.kinds.len()).sum::<usize>(), 20 * 3 + 12 * 4 + 6 * 3);
+    // v21 계열: 외곽 야수 4·골렘 1 번갈아, 폐허 정령 3·독거미 3, 정예 4·1·3·3·4·1
+    assert_eq!(layout.camps.iter().map(|c| c.kinds.len()).sum::<usize>(), 10 * 4 + 10 + 12 * 3 + 16);
     // 캠프·풀숲·입구 자리는 막히지 않는다
     for c in &layout.camps {
         assert!(!map.blocked(at(c.x, c.y), R), "camp {} {} blocked", c.x, c.y);

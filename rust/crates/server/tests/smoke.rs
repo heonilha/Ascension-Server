@@ -240,7 +240,7 @@ async fn practice_room_with_monsters_sends_monster_batches() {
     assert!(batch.count >= 1);
     assert_eq!(entries.len(), batch.count as usize * std::mem::size_of::<MonsterEntry>());
     let (monster, _) = read::<MonsterEntry>(&entries).unwrap();
-    assert!(monster.kind <= 2 && { monster.hp } > 0);
+    assert!((4..=11).contains(&monster.kind) && { monster.hp } > 0); // v21 계열
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

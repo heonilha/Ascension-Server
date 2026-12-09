@@ -6,7 +6,7 @@
 
 use crate::collision::{Area, CollisionMap};
 
-/// 캠프 한 곳: 중심, 반지름, 채울 몬스터 종류(0 검병, 1 폭주 망령, 2 지휘관)
+/// 캠프 한 곳: 중심, 반지름, 채울 몬스터 종류(`monsters::family`)
 #[derive(Clone, Debug, PartialEq)]
 pub struct CampSpot {
     pub x: f32,
@@ -35,15 +35,22 @@ impl From<&Area> for Circle {
     }
 }
 
-/// 캠프 종류별 구성(임시, 플레이 시험으로 조정)
-/// - 외곽 캠프(팀 기지 사이): 검병 2 + 폭주 망령 1
-/// - 폐허 캠프(안쪽): 검병 2 + 폭주 망령 2
-/// - 정예 캠프(중앙 남북): 지휘관 1 + 검병 2
-pub fn camp_kinds(kind: &str) -> Option<Vec<u8>> {
+/// 캠프 종류별 구성(v21 몬스터 계열, 임시: 맵에 숲·채석장·폐허·동굴 구역이 생기면 구역 표식으로 바꾼다).
+/// 같은 종류 캠프 안에서 번호(`index`) 순으로 계열을 돌린다.
+/// - 외곽 캠프(팀 기지 사이, 숲): 짝수 = 야수 무리 4, 홀수 = 골렘 1
+/// - 폐허 캠프(안쪽): 짝수 = 정령 3, 홀수 = 독거미 3
+/// - 정예 캠프(중앙 남북): 우두머리 + 야수 3, 골렘 정예, 정령 정예 + 정령 2, 독거미 정예 + 독거미 2 순서
+pub fn camp_kinds(kind: &str, index: usize) -> Option<Vec<u8>> {
+    use crate::monsters::family::{ALPHA, BEAST, GOLEM, GOLEM_ELITE, SPIDER, SPIDER_ELITE, SPIRIT, SPIRIT_ELITE};
     match kind {
-        "camp_outer" => Some(vec![0, 0, 1]),
-        "camp_ruin" => Some(vec![0, 1, 0, 1]),
-        "camp_elite" => Some(vec![2, 0, 0]),
+        "camp_outer" => Some(if index % 2 == 0 { vec![BEAST; 4] } else { vec![GOLEM] }),
+        "camp_ruin" => Some(if index % 2 == 0 { vec![SPIRIT; 3] } else { vec![SPIDER; 3] }),
+        "camp_elite" => Some(match index % 4 {
+            0 => vec![ALPHA, BEAST, BEAST, BEAST],
+            1 => vec![GOLEM_ELITE],
+            2 => vec![SPIRIT_ELITE, SPIRIT, SPIRIT],
+            _ => vec![SPIDER_ELITE, SPIDER, SPIDER],
+        }),
         _ => None,
     }
 }
@@ -63,8 +70,8 @@ impl FieldLayout {
         let Some(map) = map else { return FieldLayout::default() };
         let mut camps = Vec::new();
         for kind in ["camp_outer", "camp_ruin", "camp_elite"] {
-            for area in map.areas(kind) {
-                camps.push(CampSpot { x: area.x, y: area.y, radius: area.radius, kinds: camp_kinds(kind).expect("캠프 종류") });
+            for (index, area) in map.areas(kind).enumerate() {
+                camps.push(CampSpot { x: area.x, y: area.y, radius: area.radius, kinds: camp_kinds(kind, index).expect("캠프 종류") });
             }
         }
         FieldLayout {

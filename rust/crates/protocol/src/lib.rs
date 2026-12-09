@@ -12,7 +12,9 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(not(target_endian = "little"))]
 compile_error!("프로토콜은 리틀 엔디언 전용이다.");
 
-pub const VERSION: u16 = 20;
+pub const VERSION: u16 = 21;
+/// v21 정령 구체·거미줄 속도(cm/s). C++ `kMonsterBoltSpeed`와 같다
+pub const MONSTER_BOLT_SPEED: f32 = 1100.0;
 pub const MAX_PACKET_SIZE: u16 = 4096;
 /// UTF-8, 널 문자 포함
 pub const NAME_LENGTH: usize = 32;
@@ -170,6 +172,18 @@ wire_enum! {
         HeavyWave = 6,
         /// v16 활 기본 공격. charge = 당긴 정도 0~1. 알릴 때 radius = 속도, half_angle = 사거리
         Arrow = 7,
+        /// v21 골렘 정예 내려찍기: center를 중심으로 radius 원(바닥 예고)
+        MonsterSlam = 8,
+        /// v21 정령 구체: hitServerMs에 center(목표 지점)에 닿는다. 몬스터 자리에서 MONSTER_BOLT_SPEED로 날아간다
+        MonsterBolt = 9,
+        /// v21 정예 독거미 거미줄(MonsterBolt와 같고 맞으면 둔화)
+        MonsterWeb = 10,
+        /// v21 독거미 독 장판: hitServerMs에 center에 떨어져 half_angle초 동안 남는다(장판 피해도 이 종류)
+        MonsterPool = 11,
+        /// v21 야수 우두머리 포효(피해 없음): radius 안 무리의 공격이 빨라진다
+        MonsterHowl = 12,
+        /// v21 정예 정령 순간이동: center = 새 자리(피해 없음)
+        MonsterBlink = 13,
     }
 }
 
@@ -357,6 +371,8 @@ wire_enum! {
         Recover = 4,
         /// 피격 경직(넉백 중)
         Stagger = 5,
+        /// v21 땅속 매복(독거미): 보이지 않고 맞지 않는다
+        Burrowed = 6,
     }
 }
 
@@ -1161,7 +1177,8 @@ mod tests {
         assert_eq!(RoomMode::from_raw(2), None);
         assert_eq!(MatchPhase::from_raw(5), None);
         assert_eq!(AttackKind::from_raw(0), None);
-        assert_eq!(AttackKind::from_raw(8), None);
+        assert_eq!(AttackKind::from_raw(14), None);
+        assert_eq!(MonsterState::from_raw(7), None);
     }
 
     #[test]

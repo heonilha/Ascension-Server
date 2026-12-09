@@ -10,6 +10,8 @@
 //! - 증원: 주기적 증원 + 목표 수 보충 + 60초마다 지휘관, 층당 최대 48마리.
 //! - 검기: 가까운 순서로 관통하고 같은 몬스터를 두 번 맞히지 않는다. 벽에 막히고, 기둥 뒤 몬스터는 맞지 않는다.
 //!
+//! - v21 새 계열(종류 4~11, `monster_families.rs`): 야수 무리·골렘·정령·독거미와 각 정예. 망령 3종(0~2)은 기준 기록 비교용으로 남긴다.
+//!
 //! 네트워크를 모른다. 방이 `update`를 부르고, 생긴 일(`MonsterEvents`)을 패킷으로 바꿔 보낸다.
 //! 플레이어에게 가는 피해는 여기서 정하지 않는다: 예고(`Tell`)와 돌진 접촉(`DashTouch`)을 알리면
 //! 방이 회피 무적·지연 보정 판정을 거쳐 확정한다.
@@ -25,6 +27,10 @@ use asc_movement::{Vec2, GROUND_Z};
 use asc_protocol::{MonsterState, Vec3, MAX_MATCH_MONSTERS, MAX_MONSTERS};
 use std::collections::HashMap;
 use std::sync::Arc;
+
+#[path = "monster_families.rs"]
+mod families;
+pub use families::family;
 
 /// 몬스터 수치. 배열은 종류별 [검병, 폭주, 지휘관].
 pub mod tuning {
@@ -148,9 +154,30 @@ pub struct Monster {
     /// 둔화(스킬): 이 시각까지 이동 속도에 slow_factor를 곱한다
     pub slow_until_ms: u32,
     pub slow_factor: f32,
+    /// v21 무리 번호(야수: 같은 번호끼리 우두머리 포효·도주를 나눈다)
+    pub pack: Option<u32>,
+    /// v21 포효 효과가 끝나는 시각(예고·빈틈이 빨라진다)
+    pub frenzy_until_ms: u32,
+    /// v21 우두머리를 잃은 무리: 피해 감소
+    pub routed: bool,
+    /// v21 이 시각까지 플레이어에게서 도망친다
+    pub flee_until_ms: u32,
+    /// v21 특수 행동(포효·순간이동·독 장판) 준비 시각
+    pub skill_ready_ms: u32,
+    /// v21 두 번째 특수 행동(정령 구체·거미줄) 준비 시각
+    pub skill2_ready_ms: u32,
+    /// v21 골렘 정예 코어 노출(추가 피해)이 끝나는 시각
+    pub exposed_until_ms: u32,
+    /// v21 예고가 끝날 때 할 공격
+    pub pending: Strike,
 }
 
 impl Monster {
+    /// 맞을 수 있는가(제자리로 돌아가는 중·땅속 매복 중에는 맞지 않는다)
+    pub fn hittable(&self) -> bool {
+        !self.returning && self.phase != MonsterState::Burrowed
+    }
+
     /// 클라이언트에 보여 줄 상태(경직이 단계보다 우선한다).
     pub fn shown_state(&self, now_ms: u32) -> MonsterState {
         if now_ms < self.stagger_until_ms {
@@ -171,6 +198,24 @@ pub struct MonsterPlayer {
     pub zone: u8,
 }
 
+/// v21 새 계열 공격의 모양. 방이 이것으로 판정을 만든다(망령 3종은 `Legacy`: 종류로 정한다).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Strike {
+    Legacy,
+    /// 몬스터 앞 부채꼴(물기·내려치기): 중심 사이 거리, 반각(도)
+    Arc { range: f32, half_angle: f32, damage: f32 },
+    /// 바닥 원(골렘 정예 내려찍기)
+    Slam { x: f32, y: f32, radius: f32, damage: f32 },
+    /// 날아가는 구체(정령)·거미줄(정예 독거미, 맞으면 둔화). x·y = 목표 지점
+    Bolt { x: f32, y: f32, radius: f32, damage: f32, web: bool },
+    /// 독 장판(독거미): 떨어진 자리에 남는다
+    Pool { x: f32, y: f32, radius: f32 },
+    /// 포효(야수 우두머리): 피해 없음
+    Howl { radius: f32 },
+    /// 순간이동(정예 정령): 몬스터의 새 자리
+    Blink,
+}
+
 /// 공격 예고 시작(`hit_ms`에 베기 명중 또는 돌진 출발) 또는 취소(`cancel`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tell {
@@ -184,11 +229,13 @@ pub struct Tell {
     pub hit_ms: u32,
     /// 피해 배율(`Monster::power`)
     pub power: f32,
+    /// v21 공격 모양(망령은 `Legacy`)
+    pub strike: Strike,
 }
 
 impl Tell {
     fn canceled(monster: &Monster) -> Tell {
-        Tell { monster_id: monster.id, kind: monster.kind, cancel: true, x: 0.0, y: 0.0, yaw: 0.0, start_ms: 0, hit_ms: 0, power: monster.power }
+        Tell { monster_id: monster.id, kind: monster.kind, cancel: true, x: 0.0, y: 0.0, yaw: 0.0, start_ms: 0, hit_ms: 0, power: monster.power, strike: Strike::Legacy }
     }
 }
 
@@ -273,9 +320,10 @@ struct Slash {
 
 /// 몬스터 약점(기획 12.05 D-15, T7): 정령(폭주 망령, 종류 1) = 물리 약점, 골렘 정예(지휘관, 종류 2) = 마법 약점. 약점이면 1.5배
 pub const WEAKNESS_SCALE: f32 = 1.5;
+/// v21: 골렘(6·7) = 마법 약점, 정령(8·9) = 물리 약점
 pub fn weakness_scale(kind: u8, magic: bool) -> f32 {
     match (kind, magic) {
-        (1, false) | (2, true) => WEAKNESS_SCALE,
+        (1, false) | (2, true) | (6 | 7, true) | (8 | 9, false) => WEAKNESS_SCALE,
         _ => 1.0,
     }
 }
@@ -370,9 +418,54 @@ pub struct MonsterField {
     damage_scale: HashMap<u32, f32>,
     /// v17 치명타: 플레이어별 (확률, 배율). 없으면 치명타 없음(C++ 원본·기준 기록과 같다)
     crit: HashMap<u32, (f32, f32)>,
+    /// 증원을 망령 3종으로(시험용). 기본은 v21 새 계열
+    legacy_spawning: bool,
+    /// 증원 무리 번호(캠프 번호와 겹치지 않게 크게 시작)
+    next_pack: u32,
 }
 
 impl MonsterField {
+    /// 증원을 망령 3종(0~2)으로 되돌린다(예전 규칙 시험용)
+    pub fn set_legacy_spawning(&mut self, legacy: bool) {
+        self.legacy_spawning = legacy;
+    }
+
+    /// v21 새 계열 증원 한 번: 일반은 야수 무리(3)·골렘·정령·독거미 중 하나, 정예는 우두머리(+야수 3)·골렘 정예·정령 정예·독거미 정예 중 하나
+    fn spawn_family(&mut self, elite: bool, x: f32, y: f32, now_ms: u32) {
+        let roll = self.rng.range(0.0, 1.0);
+        let kind = if elite {
+            [family::ALPHA, family::GOLEM_ELITE, family::SPIRIT_ELITE, family::SPIDER_ELITE][((roll * 4.0) as usize).min(3)]
+        } else if roll < 0.35 {
+            family::BEAST
+        } else if roll < 0.55 {
+            family::GOLEM
+        } else if roll < 0.8 {
+            family::SPIRIT
+        } else {
+            family::SPIDER
+        };
+        let pack = self.next_pack;
+        self.next_pack = self.next_pack.wrapping_add(1);
+        self.spawn_at(kind, x, y, now_ms).pack = Some(pack);
+        if kind == family::BEAST || kind == family::ALPHA {
+            // 무리: 둘레 1.2m에 야수를 더 놓는다(막힌 자리는 건너뛴다)
+            for k in 0..3 {
+                if kind == family::BEAST && k == 2 {
+                    break; // 일반 무리는 모두 3마리
+                }
+                if self.monsters.len() >= MAX_MONSTERS as usize {
+                    break;
+                }
+                let angle = k as f32 * 2.0 * PI / 3.0 + 0.5;
+                let (bx, by) = (x + 120.0 * angle.cos(), y + 120.0 * angle.sin());
+                if self.terrain().overlaps(bx, by, t::SPAWN_CLEAR_RADIUS) {
+                    continue;
+                }
+                self.spawn_at(family::BEAST, bx, by, now_ms).pack = Some(pack);
+            }
+        }
+    }
+
     /// `map`이 없으면(지형 끔) 맵 범위만 지킨다.
     pub fn new(map: Option<Arc<CollisionMap>>, seed: u32, now_ms: u32) -> MonsterField {
         MonsterField {
@@ -393,6 +486,8 @@ impl MonsterField {
             spawning: true,
             damage_scale: HashMap::new(),
             crit: HashMap::new(),
+            legacy_spawning: false,
+            next_pack: 100_000,
         }
     }
 
@@ -454,7 +549,8 @@ impl MonsterField {
         if self.next_monster_id == 0 {
             self.next_monster_id = 1; // 0은 "몬스터 아님"으로 쓴다
         }
-        let kind = kind.min(2);
+        let kind = if kind <= 2 || family::is_family(kind) { kind } else { 0 };
+        let max_hp = if family::is_family(kind) { family::MAX_HP[family::index(kind)] } else { t::MAX_HP[kind as usize] };
         self.total_spawned += 1;
         self.monsters.push(Monster {
             id,
@@ -463,7 +559,7 @@ impl MonsterField {
             x,
             y,
             yaw: 0.0,
-            hp: t::MAX_HP[kind as usize],
+            hp: max_hp,
             deadline_ms: now_ms,
             dir_x: 1.0,
             dir_y: 0.0,
@@ -474,7 +570,7 @@ impl MonsterField {
             knock_y: 0.0,
             knock_remaining: 0.0,
             dash_hits: Vec::new(),
-            max_hp: t::MAX_HP[kind as usize],
+            max_hp,
             power: 1.0,
             zone: 0,
             home: None,
@@ -483,7 +579,18 @@ impl MonsterField {
             returning: false,
             slow_until_ms: 0,
             slow_factor: 1.0,
+            pack: None,
+            frenzy_until_ms: 0,
+            routed: false,
+            flee_until_ms: 0,
+            skill_ready_ms: now_ms,
+            skill2_ready_ms: now_ms,
+            exposed_until_ms: 0,
+            pending: Strike::Legacy,
         });
+        if kind == family::SPIDER || kind == family::SPIDER_ELITE {
+            self.monsters.last_mut().unwrap().phase = MonsterState::Burrowed;
+        }
         self.monsters.last_mut().unwrap()
     }
 
@@ -517,7 +624,7 @@ impl MonsterField {
             let mut place = (spot.x, spot.y);
             for attempt in 0..12 {
                 let angle = (k as f32 + attempt as f32 * 0.37) * 2.0 * PI / count as f32;
-                let ring = spot.radius * if kind == 2 { 0.15 } else { 0.55 };
+                let ring = spot.radius * if family::is_elite(kind) { 0.15 } else { 0.55 };
                 let (x, y) = (spot.x + ring * angle.cos(), spot.y + ring * angle.sin());
                 if !self.terrain().overlaps(x, y, t::SPAWN_CLEAR_RADIUS) {
                     place = (x, y);
@@ -527,7 +634,10 @@ impl MonsterField {
             let monster = self.spawn_at(kind, place.0, place.1, now_ms);
             monster.home = Some(place);
             monster.camp = Some(index);
-            monster.phase = MonsterState::Idle;
+            monster.pack = Some(index as u32);
+            if monster.phase != MonsterState::Burrowed {
+                monster.phase = MonsterState::Idle;
+            }
             monster.yaw = (place.1 - spot.y).atan2(place.0 - spot.x) * DEGREES;
         }
     }
@@ -567,8 +677,14 @@ impl MonsterField {
             self.update_camps(now_ms);
         }
         let terrain = Terrain(self.map.as_deref());
+        let mut howls: Vec<families::Howl> = Vec::new();
         for monster in &mut self.monsters {
-            update_monster(terrain, monster, now_ms, dt, players, events);
+            if let Some(howl) = update_monster(terrain, monster, now_ms, dt, players, events) {
+                howls.push(howl);
+            }
+        }
+        for howl in &howls {
+            families::frenzy(&mut self.monsters, howl);
         }
         self.separate();
         self.update_slashes(now_ms, events);
@@ -626,14 +742,18 @@ impl MonsterField {
                 if self.monsters.iter().any(|m| distance(x, y, m.x, m.y) < t::SPAWN_SEPARATION) {
                     continue;
                 }
-                let kind = if elite {
-                    2
-                } else if self.rng.range(0.0, 1.0) < (if elapsed < 120.0 { 0.25 } else { 0.5 }) {
-                    1
+                if self.legacy_spawning {
+                    let kind = if elite {
+                        2
+                    } else if self.rng.range(0.0, 1.0) < (if elapsed < 120.0 { 0.25 } else { 0.5 }) {
+                        1
+                    } else {
+                        0
+                    };
+                    self.spawn_at(kind, x, y, now_ms);
                 } else {
-                    0
-                };
-                self.spawn_at(kind, x, y, now_ms);
+                    self.spawn_family(elite, x, y, now_ms);
+                }
                 break;
             }
         }
@@ -705,8 +825,8 @@ impl MonsterField {
         let Some(index) = self.monsters.iter().position(|m| m.id == monster_id) else {
             return false;
         };
-        if self.monsters[index].returning {
-            return true; // 제자리로 돌아가는 중에는 맞지 않는다
+        if !self.monsters[index].hittable() {
+            return true; // 제자리로 돌아가는 중·땅속 매복 중에는 맞지 않는다
         }
         // 캠프 몬스터: 맞으면 그 캠프 전체가 공격한 사람을 쫓는다
         if let (Some(camp), true) = (self.monsters[index].camp, attacker_id != 0) {
@@ -720,6 +840,9 @@ impl MonsterField {
             }
         }
         let mut damage = damage * self.damage_scale.get(&attacker_id).copied().unwrap_or(1.0) * weakness_scale(self.monsters[index].kind, magic);
+        if now_ms < self.monsters[index].exposed_until_ms {
+            damage *= family::EXPOSED_SCALE; // 골렘 정예 코어 노출
+        }
         let mut crit = false;
         if let Some(&(chance, multiplier)) = self.crit.get(&attacker_id) {
             if self.rng.range(0.0, 1.0) < chance {
@@ -735,12 +858,19 @@ impl MonsterField {
             if monster.phase == MonsterState::Tell {
                 events.tells.push(Tell::canceled(monster));
             }
+            let (kind, pack) = (monster.kind, monster.pack);
             self.monsters.remove(index);
             self.total_killed += 1;
+            if let (family::ALPHA, Some(pack)) = (kind, pack) {
+                families::rout(&mut self.monsters, pack, now_ms, events); // 우두머리를 잃은 무리는 약해지고 도망친다
+            }
             return true;
         }
         if now_ms < monster.reaction_ready_ms {
             return true; // 방금 경직됐으면 피해만 받는다
+        }
+        if family::is_family(monster.kind) && family::is_elite(monster.kind) {
+            return true; // v21 정예는 경직되지 않는다
         }
 
         let elite = monster.kind == 2;
@@ -780,6 +910,7 @@ impl MonsterField {
                     start_ms: now_ms,
                     hit_ms: monster.deadline_ms,
                     power: monster.power,
+                    strike: Strike::Legacy,
                 });
             }
         }
@@ -840,7 +971,7 @@ impl MonsterField {
         let terrain = Terrain(self.map.as_deref());
         self.monsters
             .iter()
-            .filter(|m| !m.returning && area_contains(area, x, y, dir_x, dir_y, m.x, m.y) && terrain.line_of_sight(x, y, m.x, m.y))
+            .filter(|m| m.hittable() && area_contains(area, x, y, dir_x, dir_y, m.x, m.y) && terrain.line_of_sight(x, y, m.x, m.y))
             .map(|m| m.id)
             .collect()
     }
@@ -848,8 +979,8 @@ impl MonsterField {
     /// 경직(스킬): 그 시간 동안 멈춘다. 예고 중이던 공격은 끊긴다(지휘관은 공격 시각만 늦춘다)
     pub fn stagger(&mut self, monster_id: u16, ms: u32, now_ms: u32, events: &mut MonsterEvents) {
         let Some(monster) = self.monsters.iter_mut().find(|m| m.id == monster_id) else { return };
-        if ms == 0 || monster.hp <= 0.0 {
-            return;
+        if ms == 0 || monster.hp <= 0.0 || !monster.hittable() || (family::is_family(monster.kind) && family::is_elite(monster.kind)) {
+            return; // v21 정예·매복 중에는 경직되지 않는다
         }
         let until = now_ms.wrapping_add(ms);
         if (until.wrapping_sub(monster.stagger_until_ms) as i32) > 0 {
@@ -874,7 +1005,7 @@ impl MonsterField {
     pub fn taunt(&mut self, x: f32, y: f32, radius: f32, player_id: u32) -> usize {
         let mut count = 0;
         for monster in &mut self.monsters {
-            if monster.camp.is_some() && !monster.returning && distance(monster.x, monster.y, x, y) <= radius {
+            if monster.camp.is_some() && monster.hittable() && distance(monster.x, monster.y, x, y) <= radius {
                 monster.aggro = Some(player_id);
                 if monster.phase == MonsterState::Idle {
                     monster.phase = MonsterState::Chase;
@@ -966,7 +1097,7 @@ impl MonsterField {
             contacts.clear();
             let reach = wave.radius + t::WAVE_HIT_PADDING;
             for monster in &self.monsters {
-                if wave.hit_monsters.contains(&monster.id) {
+                if wave.hit_monsters.contains(&monster.id) || monster.phase == MonsterState::Burrowed {
                     continue;
                 }
                 let (offset_x, offset_y) = (monster.x - wave.x, monster.y - wave.y);
@@ -1041,6 +1172,7 @@ fn begin_tell(monster: &mut Monster, target: &MonsterPlayer, start_ms: u32, even
         start_ms,
         hit_ms: monster.deadline_ms,
         power: monster.power,
+        strike: Strike::Legacy,
     });
 }
 
@@ -1137,7 +1269,8 @@ fn update_goblin(terrain: Terrain, monster: &mut Monster, now_ms: u32, dt: f32, 
     walk(terrain, monster, away_x * 1000.0, away_y * 1000.0, t::GOBLIN_SPEED, dt);
 }
 
-fn update_monster(terrain: Terrain, monster: &mut Monster, now_ms: u32, dt: f32, players: &[MonsterPlayer], events: &mut MonsterEvents) {
+/// 한 몬스터의 한 틱. 우두머리가 포효를 끝내면 그 효과를 돌려준다.
+fn update_monster(terrain: Terrain, monster: &mut Monster, now_ms: u32, dt: f32, players: &[MonsterPlayer], events: &mut MonsterEvents) -> Option<families::Howl> {
     if monster.slow_until_ms != 0 && (now_ms.wrapping_sub(monster.slow_until_ms) as i32) >= 0 {
         monster.slow_until_ms = 0;
         monster.slow_factor = 1.0;
@@ -1156,7 +1289,7 @@ fn update_monster(terrain: Terrain, monster: &mut Monster, now_ms: u32, dt: f32,
                 monster.knock_remaining -= step;
             }
         }
-        return;
+        return None;
     }
     if monster.knock_remaining > 0.0 {
         // 경직이 틱 사이에 끝났다: 남은 넉백을 마저 민다(20Hz 틱에서 마지막 조각을 잃지 않게).
@@ -1170,7 +1303,11 @@ fn update_monster(terrain: Terrain, monster: &mut Monster, now_ms: u32, dt: f32,
 
     if monster.kind == t::GOBLIN_KIND {
         update_goblin(terrain, monster, now_ms, dt, players);
-        return;
+        return None;
+    }
+    if monster.phase == MonsterState::Burrowed {
+        families::ambush(terrain, monster, now_ms, players);
+        return None;
     }
 
     // 캠프 몬스터: 제자리로 돌아가는 중이거나, 쫓을 대상이 없거나 너무 멀리 왔으면 돌아간다.
@@ -1191,8 +1328,8 @@ fn update_monster(terrain: Terrain, monster: &mut Monster, now_ms: u32, dt: f32,
                     monster.returning = true;
                     monster.phase = MonsterState::Chase;
                 } else {
-                    monster.phase = MonsterState::Idle;
-                    return;
+                    monster.phase = families::rest_state(monster.kind);
+                    return None;
                 }
             }
         }
@@ -1203,11 +1340,11 @@ fn update_monster(terrain: Terrain, monster: &mut Monster, now_ms: u32, dt: f32,
                 monster.y = home_y;
                 monster.returning = false;
                 monster.hp = monster.max_hp;
-                monster.phase = MonsterState::Idle;
+                monster.phase = families::rest_state(monster.kind);
             } else {
                 walk(terrain, monster, to_x, to_y, t::RETURN_SPEED, dt);
             }
-            return;
+            return None;
         }
     }
 
@@ -1228,10 +1365,13 @@ fn update_monster(terrain: Terrain, monster: &mut Monster, now_ms: u32, dt: f32,
         if monster.phase == MonsterState::Tell {
             events.tells.push(Tell::canceled(monster));
         }
-        monster.phase = MonsterState::Idle;
+        monster.phase = families::rest_state(monster.kind);
         monster.strike = 0;
-        return;
+        return None;
     };
+    if family::is_family(monster.kind) {
+        return families::act(terrain, monster, target, target_distance, now_ms, dt, events);
+    }
     if monster.phase == MonsterState::Idle {
         monster.phase = MonsterState::Chase;
     }
@@ -1248,7 +1388,7 @@ fn update_monster(terrain: Terrain, monster: &mut Monster, now_ms: u32, dt: f32,
         }
         MonsterState::Tell => {
             if now_ms < monster.deadline_ms {
-                return;
+                return None;
             }
             // 예고가 끝난 정확한 시각(deadline_ms) 기준으로 다음 단계를 잡는다. 틱(50ms) 경계에 밀리지 않는다.
             if monster.kind == 1 {
@@ -1301,8 +1441,9 @@ fn update_monster(terrain: Terrain, monster: &mut Monster, now_ms: u32, dt: f32,
                 monster.phase = MonsterState::Chase;
             }
         }
-        MonsterState::Idle | MonsterState::Stagger => {}
+        MonsterState::Idle | MonsterState::Stagger | MonsterState::Burrowed => {}
     }
+    None
 }
 
 #[cfg(test)]

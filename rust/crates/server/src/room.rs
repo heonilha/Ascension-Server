@@ -28,7 +28,7 @@ use asc_game::combat_rules::{allowed_rewind_ms, capacity_for, clamp_press_time, 
 use asc_game::field::FieldLayout;
 use asc_game::loadout::Loadout;
 use asc_game::match_rules::{self, running_phase, MatchSchedule, RunningPhase, ZONE_CENTER, ZONE_RADIUS};
-use asc_game::monsters::{tuning, MonsterEvents, MonsterField, MonsterPlayer};
+use asc_game::monsters::{family, tuning, MonsterEvents, MonsterField, MonsterPlayer, Strike};
 use asc_game::progression::{self, Progress, MONSTER_XP};
 
 /// 몬스터 경험치를 함께 받는 팀원 거리(cm, 기획 12.05 G14 "일정 거리" → 30m 임시)
@@ -388,6 +388,19 @@ struct ActiveAttack {
     ranged: bool,
 }
 
+/// v21 독 장판 하나
+struct PoisonPool {
+    /// 알린 공격 id(던지기 전에 독거미가 맞아 끊기면 지운다)
+    attack_id: u32,
+    monster_id: u16,
+    x: f32,
+    y: f32,
+    radius: f32,
+    /// 다음 피해 시각(첫 피해 = 떨어진 순간)
+    next_tick_ms: u32,
+    end_ms: u32,
+}
+
 /// v20 고지대: 근접·범위 공격은 중심과 대상의 높이 차가 이보다 크면 닿지 않는다(단상 위아래)
 pub(crate) const MELEE_HEIGHT_LIMIT: f32 = 150.0;
 
@@ -454,6 +467,8 @@ struct Room {
     monster_events: MonsterEvents,
     /// 몬스터 → 예고 중인 공격 id
     monster_attacks: HashMap<u16, u32>,
+    /// v21 독거미 독 장판(떨어진 뒤 남아 있는 동안 안에 선 플레이어에게 주기적으로 피해)
+    pools: Vec<PoisonPool>,
     /// 직전 틱에 몬스터 목록을 보냈는가(0마리가 되면 빈 목록을 한 번 보낸다)
     sent_monsters: bool,
     last_tick_time: Option<Instant>,
@@ -572,6 +587,7 @@ impl Room {
             monsters: None,
             monster_events: MonsterEvents::default(),
             monster_attacks: HashMap::new(),
+            pools: Vec::new(),
             sent_monsters: false,
             last_tick_time: None,
             stage: Stage::Waiting,
@@ -1562,12 +1578,17 @@ impl Room {
                     continue;
                 }
                 self.attacks.retain(|a| a.attack_id != attack_id);
+                self.pools.retain(|p| p.attack_id != attack_id);
                 let mut cancel = make::<SAttackCancel>();
                 cancel.attack_id = attack_id;
                 self.broadcast(buffer(&cancel));
                 continue;
             }
             let at = Vec3 { x: tell.x, y: tell.y, z: GROUND_Z };
+            if tell.strike != Strike::Legacy {
+                self.start_family_attack(tell, now_ms);
+                continue;
+            }
             if tell.kind == 1 {
                 // 돌진: 예고만 알린다. 피해는 돌진 중 실제로 닿았을 때(DashTouch) 판정한다.
                 let attack_id = self.next_attack_id;
@@ -1630,7 +1651,7 @@ impl Room {
                     continue; // 황금 고블린: 경험치 대신 잡은 팀에 골드
                 }
                 // 처치한 사람(막타)과 30m 안의 팀원(매치)에게 같은 경험치(기획 12.05 G14)
-                let xp = MONSTER_XP[(hit.kind as usize).min(2)];
+                let xp = MONSTER_XP[(hit.kind as usize).min(MONSTER_XP.len() - 1)];
                 self.award_xp(hit.attacker_id, xp, ProgressReason::Monster);
                 for mate in self.xp_sharers(hit.attacker_id) {
                     self.award_xp(mate, xp, ProgressReason::Monster);
@@ -1647,7 +1668,100 @@ impl Room {
         }
     }
 
+    /// v21 새 계열 몬스터의 예고를 판정으로 바꾼다(`monster_attacks`에 넣어 경직으로 끊길 수 있게 한다)
+    fn start_family_attack(&mut self, tell: &asc_game::monsters::Tell, now_ms: u32) {
+        let at = Vec3 { x: tell.x, y: tell.y, z: GROUND_Z };
+        let announce = |room: &mut Room, kind: AttackKind, center: Vec3, radius: f32, extra: f32| -> u32 {
+            // 피해 없는 알림(포효·순간이동·독 장판): 판정 목록에 넣지 않는다
+            let attack_id = room.next_attack_id;
+            room.next_attack_id = room.next_attack_id.wrapping_add(1);
+            let mut start = make::<SAttackStart>();
+            start.attack_id = attack_id;
+            start.kind = kind.raw();
+            start.start_server_ms = tell.start_ms;
+            start.hit_server_ms = tell.hit_ms;
+            start.center = center;
+            start.radius = radius;
+            start.monster_id = tell.monster_id;
+            start.yaw = tell.yaw;
+            start.half_angle = extra;
+            room.broadcast(buffer(&start));
+            attack_id
+        };
+        let attack_id = match tell.strike {
+            Strike::Legacy => return,
+            Strike::Arc { range, half_angle, damage } => {
+                let mut attack = ActiveAttack::new(AttackKind::MonsterArc, tell.hit_ms, at, at, range - BODY_RADIUS, damage * tell.power);
+                attack.yaw = tell.yaw;
+                attack.half_angle = half_angle;
+                attack.monster_id = tell.monster_id;
+                self.start_attack(attack, tell.start_ms, true)
+            }
+            Strike::Slam { x, y, radius, damage } => {
+                let center = Vec3 { x, y, z: GROUND_Z };
+                let mut attack = ActiveAttack::new(AttackKind::MonsterSlam, tell.hit_ms, center, center, radius, damage * tell.power);
+                attack.monster_id = tell.monster_id;
+                self.start_attack(attack, tell.start_ms, true)
+            }
+            Strike::Bolt { x, y, radius, damage, web } => {
+                let center = Vec3 { x, y, z: GROUND_Z };
+                let kind = if web { AttackKind::MonsterWeb } else { AttackKind::MonsterBolt };
+                let mut attack = ActiveAttack::new(kind, tell.hit_ms, at, center, radius, damage * tell.power);
+                attack.monster_id = tell.monster_id;
+                attack.yaw = tell.yaw;
+                attack.ranged = true; // 투사체: 근접 높이 제한 없음(엄폐는 몬스터 자리에서 본다)
+                if web {
+                    attack.effects = status::Effects { slow: family::WEB_SLOW, slow_ms: family::WEB_SLOW_MS, ..Default::default() };
+                }
+                self.start_attack(attack, tell.start_ms, true)
+            }
+            Strike::Pool { x, y, radius } => {
+                let center = Vec3 { x, y, z: GROUND_Z };
+                let attack_id = announce(self, AttackKind::MonsterPool, center, radius, family::POOL_MS as f32 / 1000.0);
+                self.pools.push(PoisonPool {
+                    attack_id,
+                    monster_id: tell.monster_id,
+                    x,
+                    y,
+                    radius,
+                    next_tick_ms: tell.hit_ms,
+                    end_ms: tell.hit_ms.wrapping_add(family::POOL_MS),
+                });
+                attack_id
+            }
+            Strike::Howl { radius } => announce(self, AttackKind::MonsterHowl, at, radius, 0.0),
+            Strike::Blink => {
+                announce(self, AttackKind::MonsterBlink, at, 0.0, 0.0);
+                return; // 끊을 것이 없다
+            }
+        };
+        let _ = now_ms;
+        self.monster_attacks.insert(tell.monster_id, attack_id);
+    }
+
+    /// v21 독 장판: 떨어진 뒤 0.5초마다 안에 선 플레이어에게 피해(회피 무적·엄폐는 다른 공격과 같게 본다)
+    fn update_pools(&mut self, now_ms: u32) {
+        if self.pools.is_empty() {
+            return;
+        }
+        let mut ticks = Vec::new();
+        for pool in &mut self.pools {
+            while (now_ms.wrapping_sub(pool.next_tick_ms) as i32) >= 0 && (pool.end_ms.wrapping_sub(pool.next_tick_ms) as i32) > 0 {
+                ticks.push((pool.monster_id, pool.x, pool.y, pool.radius, pool.next_tick_ms));
+                pool.next_tick_ms = pool.next_tick_ms.wrapping_add(family::POOL_TICK_MS);
+            }
+        }
+        self.pools.retain(|p| (now_ms.wrapping_sub(p.end_ms) as i32) < 0);
+        for (monster_id, x, y, radius, hit_ms) in ticks {
+            let center = Vec3 { x, y, z: GROUND_Z };
+            let mut attack = ActiveAttack::new(AttackKind::MonsterPool, hit_ms, center, center, radius, family::POOL_TICK_DAMAGE);
+            attack.monster_id = monster_id;
+            self.start_attack(attack, hit_ms, false);
+        }
+    }
+
     fn update_combat(&mut self, now_ms: u32) {
+        self.update_pools(now_ms);
         // 서버 내려찍기 시험 패턴: 플레이어를 번갈아 노린다.
         if self.options.practice_slam_interval_ms > 0 && self.mode == RoomMode::Practice && !self.members.is_empty() && now_ms >= self.next_slam_ms {
             self.next_slam_ms = now_ms + self.options.practice_slam_interval_ms;
@@ -2879,6 +2993,62 @@ mod tests {
 
     fn player_hp(room: &Room, id: u32) -> f32 {
         room.members[room.find(id).unwrap()].hp
+    }
+
+    /// v21 몬스터 계열 예고 하나를 방에 넣는다(몬스터 AI 없이 판정만 본다)
+    fn family_tell(room: &mut Room, strike: Strike, start: u32, hit: u32) {
+        let tell = asc_game::monsters::Tell { monster_id: 77, kind: family::SPIDER_ELITE, cancel: false, x: 0.0, y: -3300.0, yaw: 90.0, start_ms: start, hit_ms: hit, power: 1.0, strike };
+        room.apply_monster_events(&MonsterEvents { tells: vec![tell], ..Default::default() }, start);
+    }
+
+    #[test]
+    fn poison_pool_hurts_while_standing_in_it_and_web_slows() {
+        let (mut room, now) = skill_room(&[]);
+        family_tell(&mut room, Strike::Pool { x: 0.0, y: -3000.0, radius: family::POOL_RADIUS }, now, now + 1000);
+        let hp0 = player_hp(&room, 1);
+        let mut t = now;
+        while t < now + 2200 {
+            t += 50;
+            room.update_combat(t);
+        }
+        let hp1 = player_hp(&room, 1);
+        assert!(hp1 < hp0, "pool_hurts: {hp0} -> {hp1}");
+        while t < now + 4000 {
+            t += 50;
+            room.update_combat(t);
+        }
+        assert!(player_hp(&room, 1) < hp1, "pool_keeps_hurting");
+        // 장판이 끝나면 더 다치지 않는다
+        while t < now + 1000 + family::POOL_MS + 1000 {
+            t += 50;
+            room.update_combat(t);
+        }
+        let hp2 = player_hp(&room, 1);
+        while t < now + 1000 + family::POOL_MS + 3000 {
+            t += 50;
+            room.update_combat(t);
+        }
+        assert_eq!(player_hp(&room, 1), hp2, "pool_ends");
+        assert!(room.pools.is_empty());
+
+        // 거미줄: 맞으면 둔화
+        let at = t;
+        family_tell(&mut room, Strike::Bolt { x: 0.0, y: -3000.0, radius: family::WEB_RADIUS, damage: family::WEB_DAMAGE, web: true }, at, at + 600);
+        while t < at + 1000 {
+            t += 50;
+            room.update_combat(t);
+        }
+        let member = &room.members[room.find(1).unwrap()];
+        assert!(member.slow_factor == family::WEB_SLOW && member.slow_until_ms > t, "web_slows");
+    }
+
+    #[test]
+    fn interrupted_spider_never_drops_its_pool() {
+        let (mut room, now) = skill_room(&[]);
+        family_tell(&mut room, Strike::Pool { x: 0.0, y: -3000.0, radius: family::POOL_RADIUS }, now, now + 1000);
+        let cancel = asc_game::monsters::Tell { monster_id: 77, kind: family::SPIDER_ELITE, cancel: true, x: 0.0, y: 0.0, yaw: 0.0, start_ms: 0, hit_ms: 0, power: 1.0, strike: Strike::Legacy };
+        room.apply_monster_events(&MonsterEvents { tells: vec![cancel], ..Default::default() }, now + 300);
+        assert!(room.pools.is_empty(), "canceled_pool_removed");
     }
 
     #[test]
