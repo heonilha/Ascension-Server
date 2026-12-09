@@ -23,21 +23,21 @@ fn local(cx: f32, cy: f32, yaw_degrees: f32, lx: f32, ly: f32) -> Vec3 {
 }
 
 #[test]
-fn obstacle_count_2710() {
-    assert_eq!(load().obstacle_count(), 2710);
+fn obstacle_count_1906() {
+    assert_eq!(load().obstacle_count(), 1906);
 }
 
-/// 맵 배치 표식(v22 2km): 풀숲 300, 캠프 58(외곽 28·폐허 24·정예 6), 균열 입구 2, 전투장 1
+/// 맵 배치 표식(v24 1km): 풀숲 170, 캠프 42(외곽 20·폐허 16·정예 6), 균열 입구 2, 전투장 1
 #[test]
 fn field_layout_areas() {
     let map = load();
     let layout = asc_game::field::FieldLayout::from_map(Some(&map));
-    assert_eq!((layout.bushes.len(), layout.camps.len(), layout.rift_gates.len()), (300, 58, 2));
+    assert_eq!((layout.bushes.len(), layout.camps.len(), layout.rift_gates.len()), (170, 42, 2));
     assert!(layout.has_rift());
     let arena = layout.rift_arena.unwrap();
-    assert_eq!((arena.x, arena.y, arena.radius), (0.0, 102000.0, 1000.0));
+    assert_eq!((arena.x, arena.y, arena.radius), (0.0, 52000.0, 1000.0));
     // v21 계열: 외곽 야수 4·골렘 1 번갈아, 폐허 정령 3·독거미 3, 정예 4·1·3·3·4·1
-    assert_eq!(layout.camps.iter().map(|c| c.kinds.len()).sum::<usize>(), 14 * 4 + 14 + 24 * 3 + 16);
+    assert_eq!(layout.camps.iter().map(|c| c.kinds.len()).sum::<usize>(), 10 * 4 + 10 + 16 * 3 + 16);
     // 캠프·풀숲·입구 자리는 막히지 않는다
     for c in &layout.camps {
         assert!(!map.blocked(at(c.x, c.y), R), "camp {} {} blocked", c.x, c.y);
@@ -49,7 +49,7 @@ fn field_layout_areas() {
     assert_eq!(layout.bush_at(bush.x, bush.y), Some(0));
     assert_eq!(layout.bush_at(0.0, 0.0), None);
     // 전투장은 벽으로 막혀 있다: 중심은 비어 있고 반지름 바깥은 막힌다
-    assert!(!map.blocked(at(0.0, 102000.0 - 600.0), R) && map.blocked(at(0.0, 102000.0 + 1060.0), R));
+    assert!(!map.blocked(at(0.0, 52000.0 - 600.0), R) && map.blocked(at(0.0, 52000.0 + 1060.0), R));
 }
 
 #[test]
@@ -71,9 +71,9 @@ fn columns_walls_and_rocks() {
     assert!(map.blocked(at(-2200.0 + 95.0 + 20.0, -1300.0), R), "cover_rock_radius95_blocked");
     assert!(!map.blocked(at(-2200.0 + 95.0 + 30.0, -1300.0), R), "cover_rock_outside_free");
 
-    // 보이지 않는 경계벽(x 100000~100040)
-    assert!(map.blocked(at(99990.0, 0.0), R), "east_limit_blocked");
-    assert!(!map.blocked(at(99960.0, 0.0), R), "near_east_limit_free");
+    // 보이지 않는 경계벽(x 50000~50040)
+    assert!(map.blocked(at(49990.0, 0.0), R), "east_limit_blocked");
+    assert!(!map.blocked(at(49960.0, 0.0), R), "near_east_limit_free");
 
     // 높이: 상인방 높이로 떠 있는 캡슐은 막힌다(높이 범위 검사)
     assert!(map.blocked(Vec3 { x: -1550.0, y: -850.0, z: 300.0 }, R), "lintel_height_blocked");

@@ -14,8 +14,8 @@ namespace asc::game
     struct RoomLayout
     {
         // 필드(500m × 500m)의 이동 범위. 클라이언트 AAscensionMode::ArenaHalfWidth/Depth와 같다.
-        static constexpr float kArenaHalfWidth = 100000.f; // v22 2km
-        static constexpr float kArenaHalfDepth = 100000.f;
+        static constexpr float kArenaHalfWidth = 50000.f; // v24 1km
+        static constexpr float kArenaHalfDepth = 50000.f;
         // 지형 검사 반지름(도착 위치 / 이동 경로)
         static constexpr float kTerrainRadius = 24.f;
         static constexpr float kTerrainSweepRadius = 16.f;
@@ -23,7 +23,7 @@ namespace asc::game
         static constexpr double kMaxInputBacklog = move::kTickRate * 0.5;
         static constexpr double kInputRateTolerance = 1.03;
         // 매치 팀 기지: 팀 1~4가 대각선 네 방향(45·135·225·315도), 반지름 160m 원 위에 선다
-        static constexpr float kTeamBaseRadius = 64000.f;
+        static constexpr float kTeamBaseRadius = 32000.f;
         static constexpr float kTeamMemberSpacing = 150.f;
 
         // 연습 방 slot번째: 클라이언트 데모의 시작 위치(-750, 0) 근처에 1.5m 간격

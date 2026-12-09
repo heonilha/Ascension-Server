@@ -9,8 +9,8 @@ use asc_protocol::MatchPhase;
 
 /// 라운드 n(1~4)이 시작할 때의 자기장 반지름(cm). 1라운드는 필드 전체(500m × 500m의 대각선 절반 ≈ 35355)를 덮는다.
 /// 2라운드는 팀 기지(중심에서 160m)까지 덮는다. 라운드 n이 끝나면 축소 단계 동안 다음 값으로 줄고, 4라운드는 진행 내내 0까지 준다.
-/// v22: 2km 필드에 맞춰 500m 때의 4배(첫 원은 필드 모서리까지 덮는다)
-pub const ZONE_RADIUS: [f32; 4] = [142000.0, 80000.0, 48000.0, 24000.0];
+/// v24: 1km 필드에 맞춰 500m 때의 2배(첫 원은 필드 모서리까지 덮는다)
+pub const ZONE_RADIUS: [f32; 4] = [71000.0, 40000.0, 24000.0, 12000.0];
 
 /// 균열 보상(임시): 팀원 모두 경험치와 스탯 포인트 +3(기획안). 경험치는 1라운드 끝 12레벨 기준으로 한두 레벨 분량.
 pub const RIFT_REWARD_XP: u32 = 400;
@@ -249,13 +249,13 @@ mod tests {
         let p = running_phase(&s, 0);
         assert_eq!(
             (p.phase, p.round, p.radius_from, p.radius_to, p.damage_percent, p.respawn_wait_ms),
-            (MatchPhase::Round, 1, 142000.0, 142000.0, 1.0, Some(10_000))
+            (MatchPhase::Round, 1, 71000.0, 71000.0, 1.0, Some(10_000))
         );
         let p = running_phase(&s, 15 * min);
-        assert_eq!((p.phase, p.round, p.radius_from, p.radius_to), (MatchPhase::Shrink, 1, 142000.0, 80000.0));
-        assert_eq!(p.radius_at(15 * min + 30_000), 111000.0); // 축소 절반
-        assert_eq!(running_phase(&s, 0).next_radius, 80000.0); // 1라운드 중에 다음 자리를 미리 안다
-        assert_eq!(p.next_radius, 80000.0);
+        assert_eq!((p.phase, p.round, p.radius_from, p.radius_to), (MatchPhase::Shrink, 1, 71000.0, 40000.0));
+        assert_eq!(p.radius_at(15 * min + 30_000), 55500.0); // 축소 절반
+        assert_eq!(running_phase(&s, 0).next_radius, 40000.0); // 1라운드 중에 다음 자리를 미리 안다
+        assert_eq!(p.next_radius, 40000.0);
         let p = running_phase(&s, 16 * min);
         assert_eq!((p.phase, p.round, p.damage_percent, p.respawn_wait_ms), (MatchPhase::Round, 2, 2.0, Some(20_000)));
         let p = running_phase(&s, 27 * min + 1);
@@ -263,8 +263,8 @@ mod tests {
         let p = running_phase(&s, 32 * min + 1); // 3라운드 뒤 축소: 아직 부활 가능
         assert_eq!((p.phase, p.round, p.respawn_wait_ms), (MatchPhase::Shrink, 3, Some(30_000)));
         let p = running_phase(&s, 33 * min);
-        assert_eq!((p.phase, p.round, p.radius_from, p.radius_to, p.damage_percent, p.respawn_wait_ms), (MatchPhase::Round, 4, 24000.0, 0.0, 8.0, None));
-        assert_eq!(p.radius_at(33 * min + 90_000), 12000.0);
+        assert_eq!((p.phase, p.round, p.radius_from, p.radius_to, p.damage_percent, p.respawn_wait_ms), (MatchPhase::Round, 4, 12000.0, 0.0, 8.0, None));
+        assert_eq!(p.radius_at(33 * min + 90_000), 6000.0);
         assert_eq!(p.next_radius, 0.0);
         // 4라운드가 끝난 뒤에도 4라운드, 반지름 0
         let p = running_phase(&s, 50 * min);

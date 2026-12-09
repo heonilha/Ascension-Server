@@ -650,7 +650,7 @@ namespace
                 stats_.monstersSeen.insert(entry.id);
                 if (entry.kind < 3) stats_.monsterKinds[entry.kind] = true;
                 const float x = entry.x * kMonsterPosUnit, y = entry.y * kMonsterPosUnit; // v22: 4cm 단위
-                stats_.monsterOutside |= std::abs(x) > 100000.f || std::abs(y) > 103200.f;
+                stats_.monsterOutside |= std::abs(x) > 50000.f || std::abs(y) > 53200.f;
                 for (const move::Obstacle& o : options_.world->obstacles)
                 {
                     if (move::Solid(o)) stats_.monsterMinClearance = std::min(stats_.monsterMinClearance, move::SignedDistance({x, y}, o.polygon));
