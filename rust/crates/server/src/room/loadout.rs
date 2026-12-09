@@ -44,11 +44,37 @@ impl Room {
             self.send_loadout(index, LoadoutResult::Invalid, packet.action, number);
             return;
         };
+        if action == SkillAction::Reset {
+            self.reset_loadout(index, now_ms);
+            return;
+        }
+        let free = self.options.free_respec;
         let member = &mut self.members[index];
-        let in_combat = member.last_combat_ms.is_some_and(|at| now_ms.wrapping_sub(at) < COMBAT_MS);
+        let in_combat = !free && member.last_combat_ms.is_some_and(|at| now_ms.wrapping_sub(at) < COMBAT_MS);
         let result = if member.dead { LoadoutResult::NotNow } else { member.loadout.apply_skill(action, number, &member.progress, in_combat) };
         log!("방 {} 스킬 {:?} {}번: {} → {:?}", self.team_code, action, number, member.name, result);
         self.send_loadout(index, result, action.raw(), number);
+    }
+
+    /// 시험용 다시 찍기(`--free-respec`): 스킬·스탯을 처음으로. 지운 스킬의 버프·재사용 대기도 끝내고, 줄어든 최대 체력을 알린다.
+    fn reset_loadout(&mut self, index: usize, now_ms: u32) {
+        let action = SkillAction::Reset.raw();
+        if !self.options.free_respec || self.members[index].dead {
+            self.send_loadout(index, LoadoutResult::NotNow, action, 0);
+            return;
+        }
+        let max_before = self.max_hp_of(index, now_ms);
+        self.reset_skills(index, now_ms);
+        let member = &mut self.members[index];
+        member.loadout.reset();
+        log!("방 {} 스킬·스탯 다시 찍기: {}", self.team_code, member.name);
+        self.send_loadout(index, LoadoutResult::Ok, action, 0);
+        let max_hp = self.max_hp_of(index, now_ms);
+        if max_hp != max_before {
+            let member = &mut self.members[index];
+            member.hp = member.hp.min(max_hp).max(1.0);
+            self.send_hp(index, 0.0, now_ms); // 회복량 0: 줄어든 최대 체력만 알린다
+        }
     }
 
     pub(super) fn stat_command(&mut self, player_id: u32, packet: &CStatCommand) {

@@ -126,6 +126,7 @@ impl Loadout {
                 }
                 self.slots[index].as_mut().expect("찾은 칸").awakened = true;
             }
+            SkillAction::Reset => return LoadoutResult::Invalid, // 스킬 하나가 아니라 전체: `reset`으로 한다
             SkillAction::Remove => {
                 let Some(index) = index else { return LoadoutResult::NotLearned };
                 if in_combat {
@@ -135,6 +136,11 @@ impl Loadout {
             }
         }
         LoadoutResult::Ok
+    }
+
+    /// 시험용 다시 찍기: 스킬을 모두 지우고 스탯을 처음 값으로 되돌린다(포인트는 받은 만큼 모두 남는다)
+    pub fn reset(&mut self) {
+        *self = Loadout::default();
     }
 
     /// 스탯 분배

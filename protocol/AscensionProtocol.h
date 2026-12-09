@@ -15,7 +15,7 @@
 
 namespace asc::proto
 {
-    inline constexpr std::uint16_t kVersion = 24;
+    inline constexpr std::uint16_t kVersion = 25;
     inline constexpr std::uint16_t kMaxPacketSize = 4096;
     inline constexpr std::size_t kNameLength = 32;     // UTF-8, 널 문자 포함
     inline constexpr std::uint8_t kMaxPracticePlayers = 3; // 연습 방 최대 인원
@@ -239,7 +239,9 @@ namespace asc::proto
         Learn = 1,   // 스킬 포인트 1. 빈 칸이 있고 해금 조건(스탯 5/15/25, 고급은 12레벨)을 채워야 한다
         Upgrade = 2, // 스킬 포인트 1. 최대 3단계
         Awaken = 3,  // 각성 포인트 1. 3단계 고급 스킬만, 스킬당 1번
-        Remove = 4,  // 쓴 포인트를 모두 돌려받는다. 전투 중(최근 5초 안에 주고받은 피해) 불가
+        Remove = 4,  // 쓴 포인트를 모두 돌려받는다. 전투 중(최근 5초 안에 주고받은 피해) 불가(시험 서버 --free-respec 1이면 가능)
+        Reset = 5,   // v25 시험용 다시 찍기: 스킬을 모두 지우고 스탯을 처음(5)으로 되돌려 모든 포인트를 돌려받는다(skillNumber 0).
+                     // 서버 --free-respec 1(기본)일 때만, 아니면 NotNow
     };
 
     enum class LoadoutResult : std::uint8_t

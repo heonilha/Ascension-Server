@@ -115,6 +115,11 @@ pub struct RoomOptions {
     pub practice_slam_interval_ms: u32,
     /// 연습 방에 서버 몬스터를 둔다(증원·추적·공격). 끄면 빈 방이다(회피 판정 시험용).
     pub practice_monsters: bool,
+    /// 연습 방 몬스터를 맵 캠프에 둔다(매치와 같은 캠프 몬스터: 맞기 전에는 쫓지 않고, 멀어지면 캠프로 돌아간다).
+    /// 끄면 예전 개발 시험용 증원 몬스터(가장 가까운 플레이어를 끝까지 쫓음, 봇 시험 mon_*가 쓴다).
+    pub practice_camps: bool,
+    /// 시험 서버: 스킬 지우기를 전투 중에도 허용하고, 전부 다시 찍기(SkillAction::Reset, 스킬·스탯 초기화)를 받는다
+    pub free_respec: bool,
     /// 매치에 서버 몬스터를 둔다. 끄면 플레이어끼리만 싸운다(회피 판정 시험용).
     pub match_monsters: bool,
     /// 매치 시간표(라운드·축소·부활 대기). 기본은 기획안의 36분. 데모·시험은 `MatchSchedule::scaled`로 줄인다.
@@ -626,6 +631,10 @@ impl Room {
                 // 매치 필드: 증원 대신 캠프. 캠프 몬스터는 공격받기 전에는 쫓지 않는다
                 field.set_spawning(false);
                 field.set_camps(&self.layout.camps, now_ms);
+            } else if self.options.practice_camps {
+                // 연습 방 기본: 매치와 같은 맵 캠프(멀어지면 돌아간다). 방 배치(균열·풀숲)는 연습 방 그대로 둔다
+                field.set_spawning(false);
+                field.set_camps(&FieldLayout::from_map(self.options.map.as_deref()).camps, now_ms);
             }
             self.monsters = Some(field);
         }
@@ -2272,6 +2281,38 @@ mod tests {
         room.skill_command(1, &command(SkillAction::Remove, 1));
         let l = last(&mut rx);
         assert_eq!(({ l.result }, { l.slots[0].skill_number }, { l.skill_points_left }), (LoadoutResult::Ok.raw(), 0, 2));
+    }
+
+    #[test]
+    fn free_respec_resets_skills_and_stats_even_in_combat() {
+        let mut room = match_room();
+        let mut rx = join(&mut room, 1, 1);
+        let last = |rx: &mut mpsc::Receiver<Buffer>| received::<SLoadout>(rx).pop().expect("loadout").0;
+        let command = |action: SkillAction, number: u8| {
+            let mut p = make::<CSkillCommand>();
+            p.action = action.raw();
+            p.skill_number = number;
+            p
+        };
+        room.skill_command(1, &command(SkillAction::Reset, 0));
+        assert_eq!({ last(&mut rx).result }, LoadoutResult::NotNow.raw(), "reset_needs_free_respec");
+        room.options.free_respec = true;
+        room.award_xp(1, 20, ProgressReason::Monster); // 2레벨: 스킬 2, 스탯 3
+        room.skill_command(1, &command(SkillAction::Learn, 1));
+        let mut stat = make::<CStatCommand>();
+        stat.stat = 3; // 체력: 최대 체력이 늘었다가 다시 찍으면 준다
+        stat.amount = 3;
+        room.stat_command(1, &stat);
+        let max_raised = room.max_hp_of(0, server_time_ms());
+        room.mark_combat(1, server_time_ms());
+        room.skill_command(1, &command(SkillAction::Remove, 1));
+        assert_eq!({ last(&mut rx).result }, LoadoutResult::Ok.raw(), "free_respec_removes_in_combat");
+        room.skill_command(1, &command(SkillAction::Learn, 1));
+        room.skill_command(1, &command(SkillAction::Reset, 0));
+        let l = last(&mut rx);
+        assert_eq!(({ l.result }, { l.slots[0].skill_number }, { l.stats }, { l.skill_points_left }, { l.stat_points_left }), (LoadoutResult::Ok.raw(), 0, [5, 5, 5, 5], 2, 3));
+        let now = server_time_ms();
+        assert!(room.max_hp_of(0, now) < max_raised && room.members[0].hp <= room.max_hp_of(0, now), "reset_lowers_max_hp");
     }
 
     #[test]

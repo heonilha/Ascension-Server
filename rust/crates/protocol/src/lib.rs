@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(not(target_endian = "little"))]
 compile_error!("프로토콜은 리틀 엔디언 전용이다.");
 
-pub const VERSION: u16 = 24;
+pub const VERSION: u16 = 25;
 /// v21 정령 구체·거미줄 속도(cm/s). C++ `kMonsterBoltSpeed`와 같다
 pub const MONSTER_BOLT_SPEED: f32 = 1100.0;
 pub const MAX_PACKET_SIZE: u16 = 4096;
@@ -328,6 +328,7 @@ wire_enum! {
         Upgrade = 2,
         Awaken = 3,
         Remove = 4,
+        Reset = 5,
     }
 }
 
@@ -1176,6 +1177,7 @@ mod tests {
         assert_eq!(MoveState::from_raw(7), None);
         assert_eq!(RiftPhase::from_raw(6), None);
         assert_eq!(SkillAction::from_raw(0), None);
+        assert_eq!(SkillAction::from_raw(6), None);
         assert_eq!(RoomMode::from_raw(2), None);
         assert_eq!(MatchPhase::from_raw(5), None);
         assert_eq!(AttackKind::from_raw(0), None);

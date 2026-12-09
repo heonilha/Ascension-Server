@@ -109,7 +109,7 @@ try {
     $server = Start-Process -FilePath $serverExe -ArgumentList "--port $Port --threads 4 --practice-monsters 0 --practice-slam-ms 1500 --match-monsters 0 --match-start-teams 99 --match-base-radius 4000" `
         -RedirectStandardOutput (Join-Path $logs 'server.log') -RedirectStandardError (Join-Path $logs 'server.err.log') -PassThru -NoNewWindow
     $monsterPort = $Port + 1
-    $monsterServer = Start-Process -FilePath $serverExe -ArgumentList "--port $monsterPort --threads 4" `
+    $monsterServer = Start-Process -FilePath $serverExe -ArgumentList "--port $monsterPort --threads 4 --practice-camps 0" `
         -RedirectStandardOutput (Join-Path $logs 'server_monsters.log') -RedirectStandardError (Join-Path $logs 'server_monsters.err.log') -PassThru -NoNewWindow
     Start-Sleep -Milliseconds 700
     if ($server.HasExited -or $monsterServer.HasExited) { throw "Test server did not start (port $Port or $monsterPort busy?). See $logs" }

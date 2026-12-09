@@ -244,6 +244,19 @@ async fn practice_room_with_monsters_sends_monster_batches() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn practice_room_with_camps_sends_camp_monsters() {
+    // 패키지 기본(--practice-camps 1): 연습 방도 매치처럼 맵 캠프 몬스터를 둔다(끝까지 쫓는 증원 몬스터가 아니다)
+    let (address, _rooms) = start(RoomOptions { practice_camps: true, ..with_map(true) }).await;
+    let mut client = Client::connect(address).await;
+    client.login("hunter").await;
+    client.enter(RoomMode::Practice.raw(), 4).await;
+    let (batch, entries) = client.expect::<SMonsterBatch>().await;
+    assert!(batch.count >= 1);
+    let (monster, _) = read::<MonsterEntry>(&entries).unwrap();
+    assert!({ monster.hp } > 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn match_checks_teams_and_sends_match_state() {
     let (address, _rooms) = start(with_map(false)).await;
     let mut lone = Client::connect(address).await;
