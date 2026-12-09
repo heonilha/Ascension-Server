@@ -1549,8 +1549,8 @@ impl Room {
                     id: monster.id,
                     kind: monster.kind,
                     state: monster.shown_state(now_ms).raw(),
-                    x: monster.x.round() as i16,
-                    y: monster.y.round() as i16,
+                    x: (monster.x / asc_protocol::MONSTER_POS_UNIT).round() as i16,
+                    y: (monster.y / asc_protocol::MONSTER_POS_UNIT).round() as i16,
                     yaw: ((monster.yaw / 360.0 * 256.0).round() as i32 & 0xFF) as u8,
                     hp: monster.hp.ceil() as u16,
                 };
@@ -2309,11 +2309,11 @@ mod tests {
         assert_eq!(({ p.x }, { p.y }), ({ asc_game::room_layout::team_spawn_position(1, 0).x }, { asc_game::room_layout::team_spawn_position(1, 0).y }));
         assert_eq!((member(&room, 2).team_slot, member(&room, 3).team), (1, 3));
         let state = room.match_state(t0 + 1);
-        assert_eq!((state.phase, state.round, state.teams_alive, { state.zone_radius_to }), (MatchPhase::Round.raw(), 1, 2, 35500.0));
-        assert_eq!({ state.zone_next_radius }, 20000.0, "round_shows_next_zone");
+        assert_eq!((state.phase, state.round, state.teams_alive, { state.zone_radius_to }), (MatchPhase::Round.raw(), 1, 2, 142000.0));
+        assert_eq!({ state.zone_next_radius }, 80000.0, "round_shows_next_zone");
         // 1라운드 끝 → 축소
         let state = room.match_state(t0 + 1100);
-        assert_eq!((state.phase, state.round, { state.zone_radius_from }, { state.zone_radius_to }), (MatchPhase::Shrink.raw(), 1, 35500.0, 20000.0));
+        assert_eq!((state.phase, state.round, { state.zone_radius_from }, { state.zone_radius_to }), (MatchPhase::Shrink.raw(), 1, 142000.0, 80000.0));
     }
 
     #[test]
@@ -2617,15 +2617,15 @@ mod tests {
         join(&mut room, 1, 1);
         join(&mut room, 2, 2);
         let t0 = start(&mut room, 0);
-        // 1라운드: 반지름 355m 밖(필드 모서리 너머)에 세우면 초당 1%
-        place(&mut room, 1, 30000.0, 25000.0);
+        // 1라운드: 반지름 1420m 밖(필드 모서리 너머)에 세우면 초당 1%
+        place(&mut room, 1, 120000.0, 100000.0);
         room.next_zone_damage_ms = 0;
         room.update_match(t0 + 100);
         assert_eq!((member(&room, 1).hp, member(&room, 2).hp), (MAX_HP - 1.0, MAX_HP));
         // 4라운드: 둘 다 밖, 같은 피해 틱에 동시에 죽으면 무승부
         let round4 = t0 + 3 * 1000 + 3 * 500 + 500;
         for id in [1, 2] {
-            place(&mut room, id, 4500.0, 0.0); // 4라운드 절반: 반지름 60m → 30m
+            place(&mut room, id, 18000.0, 0.0); // 4라운드 절반: 반지름 240m → 120m
             let index = room.find(id).unwrap();
             room.members[index].hp = 5.0;
         }

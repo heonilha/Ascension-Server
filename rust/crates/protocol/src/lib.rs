@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(not(target_endian = "little"))]
 compile_error!("프로토콜은 리틀 엔디언 전용이다.");
 
-pub const VERSION: u16 = 21;
+pub const VERSION: u16 = 22;
 /// v21 정령 구체·거미줄 속도(cm/s). C++ `kMonsterBoltSpeed`와 같다
 pub const MONSTER_BOLT_SPEED: f32 = 1100.0;
 pub const MAX_PACKET_SIZE: u16 = 4096;
@@ -29,7 +29,9 @@ pub const MAX_MATCH_PLAYERS: u8 = MAX_TEAMS * MAX_TEAM_PLAYERS;
 /// 연습 방의 최대 몬스터 수(무작위 증원 상한)
 pub const MAX_MONSTERS: u8 = 48;
 /// 매치(500m 필드 캠프)의 최대 몬스터 수
-pub const MAX_MATCH_MONSTERS: u8 = 160;
+pub const MAX_MATCH_MONSTERS: u8 = 240;
+/// v22: 몬스터 위치(MonsterEntry x, y)는 이 단위(cm)의 i16이다. ±1310m라 2km 필드와 균열 전투장이 들어간다.
+pub const MONSTER_POS_UNIT: f32 = 4.0;
 pub const DEFAULT_PORT: u16 = 7777;
 /// 서버 틱 20Hz. `SMoveBatch::server_tick` × 이 값 = 서버 시간
 pub const SERVER_TICK_MS: u32 = 50;

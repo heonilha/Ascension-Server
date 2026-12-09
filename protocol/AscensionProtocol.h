@@ -15,7 +15,7 @@
 
 namespace asc::proto
 {
-    inline constexpr std::uint16_t kVersion = 21;
+    inline constexpr std::uint16_t kVersion = 22;
     inline constexpr std::uint16_t kMaxPacketSize = 4096;
     inline constexpr std::size_t kNameLength = 32;     // UTF-8, 널 문자 포함
     inline constexpr std::uint8_t kMaxPracticePlayers = 3; // 연습 방 최대 인원
@@ -23,7 +23,7 @@ namespace asc::proto
     inline constexpr std::uint8_t kMaxTeamPlayers = 3;     // 팀 하나의 최대 인원
     inline constexpr std::uint8_t kMaxMatchPlayers = kMaxTeams * kMaxTeamPlayers; // 매치 최대 인원(12)
     inline constexpr std::uint8_t kMaxMonsters = 48;       // 연습 방의 최대 몬스터 수(무작위 증원 상한)
-    inline constexpr std::uint8_t kMaxMatchMonsters = 160; // 매치(500m 필드 캠프)의 최대 몬스터 수
+    inline constexpr std::uint8_t kMaxMatchMonsters = 240; // 매치(v22: 2km 필드 캠프 58곳)의 최대 몬스터 수
     inline constexpr std::uint16_t kDefaultPort = 7777;
     inline constexpr std::uint32_t kServerTickMs = 50; // 서버 틱 20Hz. S_MoveBatch.serverTick × 이 값 = 서버 시간
     inline constexpr std::uint8_t kSkillSlots = 4;         // 배울 수 있는 스킬 수(검·활 합쳐서)
@@ -469,7 +469,8 @@ namespace asc::proto
         Burrowed = 6, // v21 땅속 매복(독거미): 보이지 않고 맞지 않는다
     };
 
-    // 위치는 cm 정수, 방향은 360도를 256단계로 줄여 보낸다(몬스터 48마리 × 20Hz).
+    // v22: 위치는 kMonsterPosUnit(4cm) 단위 정수(±1310m, 2km 필드), 방향은 360도를 256단계로 줄여 보낸다.
+    inline constexpr float kMonsterPosUnit = 4.f;
     struct MonsterEntry
     {
         std::uint16_t id;

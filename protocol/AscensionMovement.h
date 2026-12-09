@@ -61,7 +61,16 @@ namespace asc::move
         bool noStep = false;   // v20: 낮아도 올라설 수 없다(모닥불·균열 턱). 파일 플래그 비트 2
         float zMin = 0.f, zMax = 0.f;
         std::vector<Vec2> polygon; // 반시계 볼록 다각형(cm)
+        // v22: 다각형의 경계 상자. 2km 맵의 장애물 수천 개 중 먼 것을 거리 계산 없이 건너뛴다(결과는 같다).
+        // 파일에서 읽을 때 채운다. 채우지 않은 장애물은 무한대라 건너뛰지 않는다.
+        float minX = -1e30f, minY = -1e30f, maxX = 1e30f, maxY = 1e30f;
     };
+
+    // (x, y)가 장애물 경계 상자에서 margin보다 멀다 = 다각형까지 거리도 margin보다 멀다
+    inline bool FarFrom(const Obstacle& o, float x, float y, float margin)
+    {
+        return x < o.minX - margin || x > o.maxX + margin || y < o.minY - margin || y > o.maxY + margin;
+    }
 
     struct World
     {
@@ -138,6 +147,15 @@ namespace asc::move
                 error = "obstacle vertices line " + std::to_string(lineNumber);
                 return false;
             }
+            o.minX = o.maxX = o.polygon[0].x;
+            o.minY = o.maxY = o.polygon[0].y;
+            for (const Vec2& v : o.polygon)
+            {
+                o.minX = std::min(o.minX, v.x);
+                o.maxX = std::max(o.maxX, v.x);
+                o.minY = std::min(o.minY, v.y);
+                o.maxY = std::max(o.maxY, v.y);
+            }
             out.obstacles.push_back(std::move(o));
         }
         if (version != 1 || out.obstacles.empty())
@@ -208,7 +226,7 @@ namespace asc::move
         float floor = 0.f;
         for (const Obstacle& o : world.obstacles)
         {
-            if (o.zMax <= floor || o.zMax > feetZ + kStepUp) continue;
+            if (o.zMax <= floor || o.zMax > feetZ + kStepUp || FarFrom(o, x, y, 0.f)) continue;
             if (SignedDistance({x, y}, o.polygon) < 0.f) floor = o.zMax;
         }
         return floor;
@@ -222,7 +240,7 @@ namespace asc::move
             bool moved = false;
             for (const Obstacle& o : world.obstacles)
             {
-                if (!SolidAt(o, s.z)) continue;
+                if (!SolidAt(o, s.z) || FarFrom(o, s.x, s.y, kRadius)) continue;
                 Vec2 normal{};
                 const float d = SignedDistance({s.x, s.y}, o.polygon, &normal);
                 if (d >= kRadius) continue;

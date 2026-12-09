@@ -56,6 +56,75 @@ pub struct CollisionMap {
     world: World,
     obstacles: Vec<Obstacle>,
     areas: Vec<Area>,
+    grid: Grid,
+}
+
+/// 2km 맵(v22)의 장애물 수천 개를 매번 다 훑지 않도록, 경계 상자가 걸치는 10m 칸마다 장애물 번호를 적어 둔다.
+/// 판정 결과는 전부 훑을 때와 같다(경계 상자로 거르던 장애물을 미리 빼 둘 뿐이다).
+const GRID_CELL: f32 = 1000.0;
+
+struct Grid {
+    x0: f32,
+    y0: f32,
+    nx: i32,
+    ny: i32,
+    cells: Vec<Vec<u32>>,
+}
+
+impl Grid {
+    fn build(obstacles: &[Obstacle]) -> Grid {
+        let (mut x0, mut y0, mut x1, mut y1) = (0f32, 0f32, 0f32, 0f32);
+        for o in obstacles {
+            x0 = x0.min(o.min_x);
+            y0 = y0.min(o.min_y);
+            x1 = x1.max(o.max_x);
+            y1 = y1.max(o.max_y);
+        }
+        let nx = ((x1 - x0) / GRID_CELL).floor() as i32 + 1;
+        let ny = ((y1 - y0) / GRID_CELL).floor() as i32 + 1;
+        let mut grid = Grid { x0, y0, nx, ny, cells: vec![Vec::new(); (nx * ny) as usize] };
+        for (index, o) in obstacles.iter().enumerate() {
+            let (ax, ay, bx, by) = grid.range(o.min_x, o.min_y, o.max_x, o.max_y);
+            for cy in ay..=by {
+                for cx in ax..=bx {
+                    grid.cells[(cy * nx + cx) as usize].push(index as u32);
+                }
+            }
+        }
+        grid
+    }
+
+    /// 사각형이 걸치는 칸 범위(격자 안으로 자른다). 사각형이 격자 밖이면 빈 범위.
+    fn range(&self, min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> (i32, i32, i32, i32) {
+        let cell = |v: f32, origin: f32| ((v - origin) / GRID_CELL).floor() as i32;
+        let (ax, bx) = (cell(min_x, self.x0).max(0), cell(max_x, self.x0).min(self.nx - 1));
+        let (ay, by) = (cell(min_y, self.y0).max(0), cell(max_y, self.y0).min(self.ny - 1));
+        (ax, ay, bx, by)
+    }
+
+    /// 사각형과 겹칠 수 있는 장애물마다 `f`를 부른다. `f`가 true를 돌려주면 멈추고 true. 한 장애물이 여러 번 올 수 있다.
+    fn any(&self, min_x: f32, min_y: f32, max_x: f32, max_y: f32, mut f: impl FnMut(usize) -> bool) -> bool {
+        let (ax, ay, bx, by) = self.range(min_x, min_y, max_x, max_y);
+        for cy in ay..=by {
+            for cx in ax..=bx {
+                if self.cells[(cy * self.nx + cx) as usize].iter().any(|&index| f(index as usize)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 사각형과 겹칠 수 있는 장애물 번호(중복 없음, 번호 순 = 전부 훑을 때와 같은 순서)
+    fn collect(&self, min_x: f32, min_y: f32, max_x: f32, max_y: f32, out: &mut Vec<usize>) {
+        out.clear();
+        self.any(min_x, min_y, max_x, max_y, |index| {
+            out.push(index);
+            false
+        });
+        out.sort_unstable();
+        out.dedup();
+    }
 }
 
 fn flat(v: Vec3) -> Vec2 {
@@ -124,7 +193,8 @@ impl CollisionMap {
             areas.push(Area { kind: fields[0].to_string(), index: fields[1].parse().map_err(|_| bad())?, x: number(2)?, y: number(3)?, radius: number(4)? });
         }
         areas.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.index.cmp(&b.index)));
-        Ok(CollisionMap { world, obstacles, areas })
+        let grid = Grid::build(&obstacles);
+        Ok(CollisionMap { world, obstacles, areas, grid })
     }
 
     /// 배치 표식 중 `kind` 종류(번호 순)
@@ -159,15 +229,22 @@ impl CollisionMap {
 
     /// 이동에서 단단한 장애물과 반지름 `radius` 원이 겹치는가. 몬스터 이동·생성 위치 검사용.
     pub fn solid_overlap(&self, p: Vec2, radius: f32) -> bool {
-        self.obstacles.iter().enumerate().any(|(index, o)| !o.outside_bounds(p, radius) && o.solid && self.distance(index, p) < radius)
+        self.grid.any(p.x - radius, p.y - radius, p.x + radius, p.y + radius, |index| {
+            let o = &self.obstacles[index];
+            !o.outside_bounds(p, radius) && o.solid && self.distance(index, p) < radius
+        })
     }
 
     /// 원을 단단한 장애물 밖으로 밀어낸다. 밀렸으면 true.
     pub fn push_out_solid(&self, p: &mut Vec2, radius: f32) -> bool {
         let mut moved = false;
+        let mut near = Vec::new();
         for _ in 0..4 {
             let mut pushed = false;
-            for (index, o) in self.obstacles.iter().enumerate() {
+            // 한 번 밀리면 최대 반지름만큼 움직이므로 2배 범위의 후보를 모은다
+            self.grid.collect(p.x - radius * 3.0, p.y - radius * 3.0, p.x + radius * 3.0, p.y + radius * 3.0, &mut near);
+            for &index in &near {
+                let o = &self.obstacles[index];
                 if o.outside_bounds(*p, radius) || !o.solid {
                     continue;
                 }
@@ -213,7 +290,10 @@ impl CollisionMap {
     pub fn blocked(&self, center: Vec3, radius: f32) -> bool {
         let (p, z) = (flat(center), center.z);
         // 경계 상자 밖은 거리가 반지름보다 멀다(결과는 같고 큰 맵에서 빠르다)
-        self.obstacles.iter().enumerate().any(|(index, o)| !o.outside_bounds(p, radius) && o.relevant(z) && self.distance(index, p) < radius)
+        self.grid.any(p.x - radius, p.y - radius, p.x + radius, p.y + radius, |index| {
+            let o = &self.obstacles[index];
+            !o.outside_bounds(p, radius) && o.relevant(z) && self.distance(index, p) < radius
+        })
     }
 
     /// `from` → `to`로 반지름 `radius` 원을 밀었을 때 장애물에 걸리는가.
@@ -262,7 +342,8 @@ impl CollisionMap {
         let (z0, z1) = (from.z, to.z);
         let (a, b) = (flat(from), flat(to));
         let (min_x, max_x, min_y, max_y) = (a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y));
-        self.obstacles.iter().enumerate().any(|(index, o)| {
+        self.grid.any(min_x, min_y, max_x, max_y, |index| {
+            let o = &self.obstacles[index];
             // 선분의 경계 상자와 겹치지 않는 장애물은 맞을 수 없다
             if o.max_x < min_x || o.min_x > max_x || o.max_y < min_y || o.min_y > max_y {
                 return false;

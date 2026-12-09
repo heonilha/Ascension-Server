@@ -307,8 +307,8 @@ namespace
             };
             Fail(stats_.maxMonsters < 10, " 몬스터가 10마리 미만");
             Fail(stats_.maxMonsters > kMaxMonsters, " 몬스터가 상한 초과");
-            // 위치는 cm 정수로 오므로 0.5cm 반올림 + 밀어내기 오차 여유
-            Fail(stats_.monsterMinClearance < game::MonsterTuning::kRadius - 2.f, " 몬스터가 장애물에 파고듦");
+            // v22: 위치는 4cm 단위로 오므로 반올림(대각선 최대 2.8cm) + 밀어내기 오차 여유
+            Fail(stats_.monsterMinClearance < game::MonsterTuning::kRadius - 3.5f, " 몬스터가 장애물에 파고듦");
             Fail(stats_.monsterOutside, " 몬스터가 맵 밖");
             Fail(stats_.monsterTells == 0, " 몬스터 공격 예고 없음");
             Fail(stats_.deaths > stats_.respawns + 1, " 부활 실패");
@@ -649,8 +649,8 @@ namespace
                 monsters_[entry.id] = entry;
                 stats_.monstersSeen.insert(entry.id);
                 if (entry.kind < 3) stats_.monsterKinds[entry.kind] = true;
-                const float x = entry.x, y = entry.y;
-                stats_.monsterOutside |= std::abs(x) > 25000.f || std::abs(y) > 28200.f;
+                const float x = entry.x * kMonsterPosUnit, y = entry.y * kMonsterPosUnit; // v22: 4cm 단위
+                stats_.monsterOutside |= std::abs(x) > 100000.f || std::abs(y) > 103200.f;
                 for (const move::Obstacle& o : options_.world->obstacles)
                 {
                     if (move::Solid(o)) stats_.monsterMinClearance = std::min(stats_.monsterMinClearance, move::SignedDistance({x, y}, o.polygon));
@@ -664,7 +664,7 @@ namespace
                 const auto it = monsters_.find(check.monsterId);
                 if (it == monsters_.end() || now > check.untilMs) return true;
                 if (!check.staggered && it->second.state == MonsterState::Stagger) check.staggered = true, ++stats_.staggers;
-                const float pushed = (static_cast<float>(it->second.x) - check.x) * check.dirX + (static_cast<float>(it->second.y) - check.y) * check.dirY;
+                const float pushed = (it->second.x * kMonsterPosUnit - check.x) * check.dirX + (it->second.y * kMonsterPosUnit - check.y) * check.dirY;
                 if (pushed < 15.f) return false;
                 ++stats_.knockbacks;
                 return true;
@@ -833,7 +833,7 @@ namespace
                     float best = 1300.f;
                     for (const auto& [id, monster] : monsters_)
                     {
-                        const float d = std::hypot(static_cast<float>(monster.x) - sim_.x, static_cast<float>(monster.y) - sim_.y);
+                        const float d = std::hypot(monster.x * kMonsterPosUnit - sim_.x, monster.y * kMonsterPosUnit - sim_.y);
                         if (d < best) best = d, nearest = &monster;
                     }
                     if (nearest)
