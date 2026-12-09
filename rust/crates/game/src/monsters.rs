@@ -720,7 +720,13 @@ impl MonsterField {
         }
         let elapsed = now_ms.wrapping_sub(self.start_ms) as f32 / 1000.0;
 
+        // v21: 야수 무리는 마리 수만큼 증원 수를 쓴다(무리 하나 = 3)
+        let mut extra = 0;
         for _ in 0..count {
+            if extra > 0 {
+                extra -= 1;
+                continue;
+            }
             if self.monsters.len() >= MAX_MONSTERS as usize {
                 break;
             }
@@ -752,7 +758,9 @@ impl MonsterField {
                     };
                     self.spawn_at(kind, x, y, now_ms);
                 } else {
+                    let before = self.monsters.len();
                     self.spawn_family(elite, x, y, now_ms);
+                    extra = (self.monsters.len() - before).saturating_sub(1);
                 }
                 break;
             }

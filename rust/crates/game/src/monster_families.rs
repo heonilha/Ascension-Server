@@ -69,13 +69,14 @@ pub mod family {
     pub const EXPOSED_SCALE: f32 = 1.5;
 
     // 정령 구체([일반, 정예])
-    pub const BOLT_SIGHT: f32 = 1300.0;
+    pub const BOLT_SIGHT: f32 = 1100.0;
     pub const KEEP_NEAR: f32 = 500.0;
     pub const KEEP_FAR: f32 = 850.0;
     pub const BOLT_TELL_MS: [u32; 2] = [650, 480];
     pub const BOLT_RADIUS: f32 = 70.0;
     pub const BOLT_DAMAGE: [f32; 2] = [9.0, 12.0];
-    pub const BOLT_COOLDOWN_MS: [u32; 2] = [1900, 1500];
+    /// 연습 방 시험(정령 20마리 동시)에서 1.9초는 너무 잦아 늘렸다
+    pub const BOLT_COOLDOWN_MS: [u32; 2] = [3000, 2400];
     pub const BOLT_RECOVER_MS: u32 = 350;
     pub const BOLT_SPEED: f32 = asc_protocol::MONSTER_BOLT_SPEED;
     // 정예 정령 순간이동
