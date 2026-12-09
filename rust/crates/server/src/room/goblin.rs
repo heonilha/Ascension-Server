@@ -1,4 +1,6 @@
-//! 황금 고블린(기획안 "황금 고블린"): 균열과 같은 때(2라운드 + 2분) 필드에 나오는 추격·쟁탈전.
+//! 황금 고블린(기획안 "황금 고블린"): 필드에 나오는 추격·쟁탈전. 기획 수정(2026-12-09): 라운드마다 1번,
+//! 라운드 진행 시간의 20%가 지나면 나온다(알림은 클라이언트가 Active 상태를 받을 때 띄운다). 3분(균열 대결 시간)이 지나거나
+//! 다음 라운드 고블린이 나오면 사라진다.
 //!
 //! - 필드에 발자국 1개가 생기고 모두에게 보인다. 고블린은 발자국에서 40~60m 떨어진 곳에 숨어 있다.
 //! - 발자국 2.5m 안에서 조사(`C_Interact`)하면 3초 뒤 그 팀에게만 60초 동안 흔적(고블린 위치)이 보인다.
@@ -26,8 +28,8 @@ const STATE_INTERVAL_MS: u32 = 500;
 #[derive(Default)]
 pub(super) struct Goblin {
     pub(super) phase: u8,
-    /// 이 판에서 이미 나왔다
-    spawned: bool,
+    /// 이 판에서 마지막으로 나온 라운드(0 = 아직)
+    spawned_round: u8,
     pub(super) footprint: (f32, f32),
     pub(super) goblin_id: u16,
     spawn_ms: u32,
@@ -75,9 +77,18 @@ impl Room {
         if self.mode != RoomMode::Match || self.monsters.is_none() {
             return;
         }
-        if let Some((_, elapsed)) = self.running(now_ms) {
-            if !self.goblin.spawned && elapsed >= self.options.schedule.rift_open_offset_ms() {
-                self.spawn_goblin(now_ms);
+        if let Some((phase, elapsed)) = self.running(now_ms) {
+            let length = phase.end_offset_ms.saturating_sub(phase.start_offset_ms);
+            if phase.phase == MatchPhase::Round
+                && phase.round > self.goblin.spawned_round
+                && elapsed >= phase.start_offset_ms + length / 5
+            {
+                if self.goblin.phase == GoblinPhase::Active.raw() {
+                    self.remove_goblin_monster(); // 지난 라운드 고블린이 남아 있으면 새 고블린으로 바꾼다
+                    self.goblin.channels.clear();
+                    self.goblin.trail_until = [0; 5];
+                }
+                self.spawn_goblin(now_ms, phase.round);
             }
         }
         if self.goblin.phase == GoblinPhase::Active.raw() {
@@ -98,8 +109,8 @@ impl Room {
         }
     }
 
-    fn spawn_goblin(&mut self, now_ms: u32) {
-        self.goblin.spawned = true;
+    fn spawn_goblin(&mut self, now_ms: u32, round: u8) {
+        self.goblin.spawned_round = round;
         let zone = self.zone_radius(now_ms);
         let blocked = |room: &Room, x: f32, y: f32, radius: f32| {
             room.options.map.as_ref().is_some_and(|map| map.blocked(Vec3 { x, y, z: GROUND_Z }, radius))

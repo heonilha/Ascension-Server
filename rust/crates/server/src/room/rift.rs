@@ -238,7 +238,7 @@ impl Room {
 
     /// 틱마다(진행 중): 열기 → 입장 → 단계 진행 → 결과
     pub(super) fn update_rift(&mut self, now_ms: u32) {
-        if !self.layout.has_rift() {
+        if self.options.rift_hold || !self.layout.has_rift() { // 기획 수정(2026-12-09): 균열 보류
             return;
         }
         let Some((phase, elapsed)) = self.running(now_ms) else { return };

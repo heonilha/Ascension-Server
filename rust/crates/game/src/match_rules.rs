@@ -107,8 +107,10 @@ impl Default for MatchSchedule {
     fn default() -> Self {
         const MINUTE: u32 = 60_000;
         MatchSchedule {
-            round_ms: [15 * MINUTE, 10 * MINUTE, 5 * MINUTE, 3 * MINUTE],
-            shrink_ms: MINUTE,
+            // 기획 수정(2026-12-09): 한 판 약 18분, 라운드 6/5/4/3분. 라운드 길이는 뒤따르는 자기장 축소 30초를 포함한다
+            // (5:30 + 0:30, 4:30 + 0:30, 3:30 + 0:30, 3:00). 이전 기획은 15/10/5/3분 + 축소 1분 × 3 = 36분.
+            round_ms: [330_000, 270_000, 210_000, 3 * MINUTE],
+            shrink_ms: MINUTE / 2,
             countdown_ms: 10_000,
             ended_ms: 15_000,
             respawn_ms: [10_000, 20_000, 30_000],
@@ -120,7 +122,7 @@ impl Default for MatchSchedule {
 }
 
 impl MatchSchedule {
-    /// 기획 시간표의 모든 시간에 `scale`을 곱한다(0.1이면 36분 → 3.6분). 각 시간은 최소 200ms.
+    /// 기획 시간표의 모든 시간에 `scale`을 곱한다(0.2이면 18분 → 3.6분). 각 시간은 최소 200ms.
     pub fn scaled(scale: f32) -> MatchSchedule {
         let base = MatchSchedule::default();
         let s = |ms: u32| ((ms as f64 * scale.max(0.0) as f64).round() as u32).max(200);
@@ -237,9 +239,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_schedule_is_36_minutes() {
+    fn default_schedule_is_18_minutes() {
         let s = MatchSchedule::default();
-        assert_eq!(s.total_ms(), 36 * 60_000);
+        assert_eq!(s.total_ms(), 18 * 60_000);
     }
 
     #[test]
@@ -251,20 +253,21 @@ mod tests {
             (p.phase, p.round, p.radius_from, p.radius_to, p.damage_percent, p.respawn_wait_ms),
             (MatchPhase::Round, 1, 71000.0, 71000.0, 1.0, Some(10_000))
         );
-        let p = running_phase(&s, 15 * min);
+        let sec = 1_000;
+        let p = running_phase(&s, 330 * sec);
         assert_eq!((p.phase, p.round, p.radius_from, p.radius_to), (MatchPhase::Shrink, 1, 71000.0, 40000.0));
-        assert_eq!(p.radius_at(15 * min + 30_000), 55500.0); // 축소 절반
+        assert_eq!(p.radius_at(345 * sec), 55500.0); // 축소 절반
         assert_eq!(running_phase(&s, 0).next_radius, 40000.0); // 1라운드 중에 다음 자리를 미리 안다
         assert_eq!(p.next_radius, 40000.0);
-        let p = running_phase(&s, 16 * min);
+        let p = running_phase(&s, 6 * min);
         assert_eq!((p.phase, p.round, p.damage_percent, p.respawn_wait_ms), (MatchPhase::Round, 2, 2.0, Some(20_000)));
-        let p = running_phase(&s, 27 * min + 1);
+        let p = running_phase(&s, 11 * min + 1);
         assert_eq!((p.phase, p.round), (MatchPhase::Round, 3));
-        let p = running_phase(&s, 32 * min + 1); // 3라운드 뒤 축소: 아직 부활 가능
+        let p = running_phase(&s, 870 * sec + 1); // 3라운드 뒤 축소: 아직 부활 가능
         assert_eq!((p.phase, p.round, p.respawn_wait_ms), (MatchPhase::Shrink, 3, Some(30_000)));
-        let p = running_phase(&s, 33 * min);
+        let p = running_phase(&s, 15 * min);
         assert_eq!((p.phase, p.round, p.radius_from, p.radius_to, p.damage_percent, p.respawn_wait_ms), (MatchPhase::Round, 4, 12000.0, 0.0, 8.0, None));
-        assert_eq!(p.radius_at(33 * min + 90_000), 6000.0);
+        assert_eq!(p.radius_at(15 * min + 90_000), 6000.0);
         assert_eq!(p.next_radius, 0.0);
         // 4라운드가 끝난 뒤에도 4라운드, 반지름 0
         let p = running_phase(&s, 50 * min);
@@ -274,16 +277,16 @@ mod tests {
     #[test]
     fn scaled_schedule_keeps_ratios() {
         let s = MatchSchedule::scaled(0.01);
-        assert_eq!(s.round_ms, [9_000, 6_000, 3_000, 1_800]);
-        assert_eq!((s.shrink_ms, s.respawn_ms), (600, [200, 200, 300]));
-        assert_eq!(s.total_ms(), 21_600);
+        assert_eq!(s.round_ms, [3_300, 2_700, 2_100, 1_800]);
+        assert_eq!((s.shrink_ms, s.respawn_ms), (300, [200, 200, 300]));
+        assert_eq!(s.total_ms(), 10_800);
         assert_eq!((s.rift.open_after_round2_ms, s.rift.pvp_ms, s.rift.enter_hold_ms), (1_200, 1_800, 1_000));
     }
 
     #[test]
     fn rift_opens_two_minutes_into_round_2() {
         let s = MatchSchedule::default();
-        assert_eq!(s.rift_open_offset_ms(), 18 * 60_000);
+        assert_eq!(s.rift_open_offset_ms(), 8 * 60_000);
         let p = running_phase(&s, s.rift_open_offset_ms());
         assert_eq!((p.phase, p.round), (MatchPhase::Round, 2));
     }

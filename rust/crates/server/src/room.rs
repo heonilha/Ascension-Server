@@ -120,9 +120,13 @@ pub struct RoomOptions {
     pub practice_camps: bool,
     /// 시험 서버: 스킬 지우기를 전투 중에도 허용하고, 전부 다시 찍기(SkillAction::Reset, 스킬·스탯 초기화)를 받는다
     pub free_respec: bool,
+    /// 기획 수정(2026-12-09): 균열 보류. 켜면 균열이 열리지 않는다(입구·전투장 배치는 그대로)
+    pub rift_hold: bool,
+    /// 기획 수정(2026-12-09): 학살자 특성 삭제. 켜면 특성 선택을 거부한다(스택·피해 배율이 생기지 않는다)
+    pub traits_off: bool,
     /// 매치에 서버 몬스터를 둔다. 끄면 플레이어끼리만 싸운다(회피 판정 시험용).
     pub match_monsters: bool,
-    /// 매치 시간표(라운드·축소·부활 대기). 기본은 기획안의 36분. 데모·시험은 `MatchSchedule::scaled`로 줄인다.
+    /// 매치 시간표(라운드·축소·부활 대기). 기본은 기획안의 18분(라운드 6/5/4/3분). 데모·시험은 `MatchSchedule::scaled`로 줄인다.
     pub schedule: MatchSchedule,
     /// 처치 경험치 배율(1 = 기본). 시간을 줄인 데모에서 레벨이 같은 속도로 오르게 키운다. 0이면 1로 본다.
     pub xp_scale: f32,
@@ -2708,6 +2712,7 @@ mod tests {
         let mut ally = join(&mut room, 3, 1);
         let mut now = open_rift(&mut room);
         assert_eq!(room.goblin.phase, GoblinPhase::Active.raw(), "goblin_spawns_with_rift");
+        room.options.schedule.round_ms = [1000, 600_000, 600_000, 600_000]; // 조사·흔적(60초) 동안 다음 라운드 고블린이 나오지 않게
         let goblin = room.monsters.as_ref().unwrap().monster(room.goblin.goblin_id).expect("goblin monster").clone();
         assert_eq!(goblin.kind, tuning::GOBLIN_KIND);
         let (fx, fy) = room.goblin.footprint;
@@ -2735,6 +2740,30 @@ mod tests {
         assert!(mine.trail_until_server_ms == now + 60_000 && { mine.goblin_x } != 0.0, "ally_sees_trail_and_goblin");
         let theirs = goblin_states(&mut enemy).pop().expect("enemy state");
         assert!(theirs.trail_until_server_ms == 0 && { theirs.goblin_x } == 0.0, "enemy_sees_no_trail");
+    }
+
+    #[test]
+    fn goblin_comes_once_every_round_and_leaves_with_the_round() {
+        // 기획 수정(2026-12-09): 라운드마다 1번(라운드 시간 20% 지점), 수명(여기서는 800ms)이 지나거나 다음 라운드 고블린이 나오면 사라진다. 균열은 보류
+        let mut room = goblin_room();
+        room.options.rift_hold = true;
+        room.options.schedule.rift.pvp_ms = 800;
+        join(&mut room, 1, 1);
+        join(&mut room, 2, 2);
+        let t0 = start(&mut room, 0); // 라운드 1000ms, 축소 500ms
+        room.update_match(t0 + 150);
+        assert_eq!(room.goblin.phase, GoblinPhase::None.raw(), "not_before_20_percent");
+        room.update_match(t0 + 200);
+        assert_eq!(room.goblin.phase, GoblinPhase::Active.raw(), "round_1_goblin");
+        let first = room.goblin.goblin_id;
+        room.update_match(t0 + 1000);
+        assert_eq!(room.goblin.phase, GoblinPhase::Escaped.raw(), "leaves_after_lifetime");
+        assert!(room.monsters.as_ref().unwrap().monster(first).is_none(), "round_1_goblin_removed");
+        room.update_match(t0 + 1600);
+        assert_eq!(room.goblin.phase, GoblinPhase::Escaped.raw(), "round_2_not_yet");
+        room.update_match(t0 + 1700);
+        assert_eq!(room.goblin.phase, GoblinPhase::Active.raw(), "round_2_goblin");
+        assert!(matches!(room.rift.stage, rift::RiftStage::Closed), "rift_on_hold");
     }
 
     #[test]

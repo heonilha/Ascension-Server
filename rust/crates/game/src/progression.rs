@@ -37,11 +37,16 @@ pub fn total_xp_for(level: u8) -> u32 {
 }
 
 /// 레벨 `victim`인 플레이어를 레벨 `killer`가 쓰러뜨렸을 때의 경험치.
-/// 기본 20 + 상대 레벨 × 10, 상대가 높으면 레벨 차 1마다 25%씩 더(최대 2배).
+/// 기본 20 + 상대 레벨 × 10. 기획 수정(2026-12-09) "레벨 차이만큼 경험치 현상금": 상대가 높으면
+/// 그 레벨 차이만큼(상대 레벨까지 오르는 데 필요한 경험치) 현상금을 더 받는다. 낮은 상대는 기본만.
+/// (이전: 레벨 차 1마다 25%씩, 최대 2배)
 pub fn player_kill_xp(killer: u8, victim: u8) -> u32 {
-    let base = 20.0 + 10.0 * victim as f32;
-    let bonus = (1.0 + 0.25 * victim.saturating_sub(killer) as f32).min(2.0);
-    (base * bonus).round() as u32
+    20 + 10 * victim as u32 + kill_bounty_xp(killer, victim)
+}
+
+/// 레벨 차이 현상금: `killer`가 `victim` 레벨까지 오르는 데 필요한 경험치(상대가 낮거나 같으면 0)
+pub fn kill_bounty_xp(killer: u8, victim: u8) -> u32 {
+    total_xp_for(victim).saturating_sub(total_xp_for(killer))
 }
 
 /// 플레이어 한 명의 성장 상태(한 판 동안 유지, 죽어도 잃지 않는다).
@@ -141,8 +146,12 @@ mod tests {
     #[test]
     fn higher_level_victims_give_more() {
         assert_eq!(player_kill_xp(5, 5), 70);
-        assert_eq!(player_kill_xp(10, 5), 70); // 낮은 상대는 보너스 없음
-        assert_eq!(player_kill_xp(5, 7), 135); // 90 × 1.5
-        assert_eq!(player_kill_xp(1, 20), 440); // 최대 2배
+        assert_eq!(player_kill_xp(10, 5), 70); // 낮은 상대는 현상금 없음
+        assert_eq!(kill_bounty_xp(5, 7), xp_to_next(5) + xp_to_next(6)); // 80 + 95
+        assert_eq!(player_kill_xp(5, 7), 90 + 175);
+        let mut p = Progress::default();
+        p.gain(total_xp_for(5));
+        p.gain(player_kill_xp(5, 7));
+        assert!(p.level >= 7, "bounty_lifts_killer_to_victim_level");
     }
 }

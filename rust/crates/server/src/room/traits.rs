@@ -24,8 +24,9 @@ impl Room {
             || matches!(self.stage, Stage::Waiting | Stage::Countdown { .. } | Stage::Ended { .. })
             || self.members[index].trait_kind == TraitKind::None.raw();
         let wanted = TraitKind::from_raw(packet.trait_kind);
+        let enabled = !self.options.traits_off; // 기획 수정(2026-12-09): 학살자 특성 삭제
         let member = &mut self.members[index];
-        let accepted = open && wanted.is_some_and(|kind| kind.raw() != member.trait_kind);
+        let accepted = enabled && open && wanted.is_some_and(|kind| kind.raw() != member.trait_kind);
         if accepted {
             member.trait_kind = packet.trait_kind;
             member.trait_stacks = 0;
