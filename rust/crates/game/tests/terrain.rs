@@ -23,8 +23,8 @@ fn local(cx: f32, cy: f32, yaw_degrees: f32, lx: f32, ly: f32) -> Vec3 {
 }
 
 #[test]
-fn obstacle_count_2269() {
-    assert_eq!(load().obstacle_count(), 2269);
+fn obstacle_count_2710() {
+    assert_eq!(load().obstacle_count(), 2710);
 }
 
 /// 맵 배치 표식(v22 2km): 풀숲 300, 캠프 58(외곽 28·폐허 24·정예 6), 균열 입구 2, 전투장 1
