@@ -136,6 +136,9 @@ pub struct RoomOptions {
     pub base_radius: Option<f32>,
     /// 시작 레벨(데모 `--start-level`, 0·1 = 기획대로 1레벨). 판을 새로 시작할 때도 이 레벨로 돌아간다.
     pub start_level: u8,
+    /// ToR 대전장(`--respawn-at-base 1`): 매치 부활을 자기장 안 무작위 자리 대신 늘 자기 팀 시작 위치로 한다.
+    /// 작은 전투장 맵에서 `--match-base-radius`와 함께 써서 맵 밖으로 부활하지 않게 한다.
+    pub respawn_at_base: bool,
 }
 
 pub enum RoomCommand {
@@ -1505,6 +1508,9 @@ impl Room {
     /// 자기장 안 안전한 부활 위치: 후보 중 장애물에 막히지 않고 자기장 안쪽에 있으면서 가장 가까운 적과 가장 먼 곳.
     /// 후보는 팀 시작 위치와 자기장 안 무작위 점들이다. 쓸 만한 곳이 없으면 자기장 중심 근처.
     fn safe_respawn_position(&mut self, team: u8, now_ms: u32) -> Vec3 {
+        if self.options.respawn_at_base {
+            return self.team_spawn(team, 1);
+        }
         let radius = self.zone_radius(now_ms);
         let inner = (radius * 0.75 - 100.0).max(0.0);
         let enemies: Vec<(f32, f32)> = self.members.iter().filter(|m| m.team != team && !m.dead).map(|m| (m.position.x, m.position.y)).collect();
@@ -2572,6 +2578,22 @@ mod tests {
         place(&mut room, 1, 0.0, ZONE_RADIUS[0] + 1000.0);
         room.update_downed(t0 + 5_000);
         assert!(member(&room, 1).dead, "outside_zone_bleeds_twice_as_fast");
+    }
+
+    #[test]
+    fn respawn_at_base_uses_team_start_in_small_arena() {
+        // ToR 대전장: 작은 기지 원 + 부활을 팀 시작 위치로 고정하면 무작위 자기장 자리로 가지 않는다
+        let options = RoomOptions { match_monsters: false, schedule: short_schedule(), base_radius: Some(700.0), respawn_at_base: true, ..RoomOptions::default() };
+        let mut room = Room::new(RoomMode::Match, 1, options);
+        join(&mut room, 1, 1);
+        join(&mut room, 2, 2);
+        let t0 = start(&mut room, 0);
+        for team in [1u8, 2] {
+            let spot = room.safe_respawn_position(team, t0 + 10);
+            let base = team_spawn_position_at(team, 1, 700.0);
+            assert!((spot.x - base.x).abs() < 0.01 && (spot.y - base.y).abs() < 0.01, "team {team} respawns at its base");
+            assert!(spot.x.hypot(spot.y) < 800.0, "inside_small_arena");
+        }
     }
 
     #[test]

@@ -14,6 +14,7 @@
 //!   --practice-camps: 연습 방 몬스터를 맵 캠프에 둔다(기본 켬, 매치와 같음). 0이면 예전 증원 몬스터(끝까지 쫓음, 봇 시험용)
 //!   --practice-slam-ms: 연습 방에서 이 주기로 서버 내려찍기 시험 패턴을 낸다(회피 판정 시험용, 기본 끔)
 //!   --match-base-radius: 팀 기지 원의 반지름(cm, 기본 32000 = 맵의 기지 자리). 봇 시험이 두 팀을 가까이 세울 때만 쓴다
+//!   --respawn-at-base: 1이면 매치 부활을 늘 자기 팀 시작 위치로 한다(ToR 작은 대전장용, 기본 0)
 //!   --map: 충돌 지형 파일. 기본값은 현재 폴더나 실행 파일 위쪽 폴더에서 찾는다. none이면 지형 검사를 끈다
 //!   --max-sessions: 전체 동시 접속 상한(기본 256, 0이면 제한 없음)
 //!   --max-sessions-per-ip: IP 하나의 동시 접속 상한(기본 16, 0이면 제한 없음). 루프백(같은 PC)은 보지 않는다
@@ -57,6 +58,7 @@ fn run() -> ExitCode {
         map: None,
         base_radius: None,
         start_level: asc_game::progression::DEMO_START_LEVEL,
+        respawn_at_base: false,
     };
     let mut time_scale = 1.0f32;
     let mut rift_time_scale: Option<f32> = None;
@@ -84,6 +86,7 @@ fn run() -> ExitCode {
             "--match-xp-scale" => options.xp_scale = value.parse().unwrap_or(1.0),
             "--start-level" => options.start_level = value.parse().unwrap_or(1),
             "--match-base-radius" => options.base_radius = value.parse().ok(),
+            "--respawn-at-base" => options.respawn_at_base = value.parse::<i32>().unwrap_or(0) != 0,
             "--map" => map_path = (value != "none").then(|| PathBuf::from(value)),
             "--max-sessions" => limits.max_sessions = value.parse().unwrap_or(limits.max_sessions),
             "--max-sessions-per-ip" => limits.max_sessions_per_ip = value.parse().unwrap_or(limits.max_sessions_per_ip),
