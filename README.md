@@ -99,6 +99,20 @@ C++ 서버를 Rust로 옮겼고(2026-11-16, 봇 시나리오 27개 동일 통과
   - 고블린은 15m 안에 보이는 플레이어 반대쪽으로 480cm/s(플레이어 450)로 도망치고, 4초 달리면 2초 헐떡인다(맞아도 헐떡이는 시간은 줄지 않는다). 맵 끝에서는 가운데로 꺾는다.
   - 막타를 친 팀 모두 골드 300(`SPlayerProgress.gold`, `ProgressReason::Goblin`, 경험치 없음). 3분 뒤 사라진다. 시간 배율 서버에서는 소멸 = 균열 대결 시간, 흔적 = 그 1/3. 수치는 임시값이다(기획안 "남은 결정 사항").
 
+## ToR 대전장 (2026GAME_PROJECT_UNIVERSITY 클라이언트, 2026-12-12)
+
+새 팀 저장소 `kimminseoung-source/2026GAME_PROJECT_UNIVERSITY`(UE 프로젝트 `ToR_Mood`)의 온라인 대전용 실행 방법이다. 프로토콜은 그대로 v25이고, 클라이언트는 `protocol/` 헤더 2개를 `Source/ToR_Mood/Net/`에 복사해 쓴다.
+
+```powershell
+.\Scripts\RunTorArena.ps1                 # 포트 7777, 두 팀이 12m 떨어져 시작, 2팀 모이면 10초 뒤 시작
+.\Scripts\RunTorArena.ps1 -StartTeams 1   # 혼자 시험
+```
+
+- `--map none`(ToR 맵 충돌 파일이 아직 없음), 몬스터 없음, `--match-base-radius 600`(팀 기지 6m 원), `--respawn-at-base 1`.
+- `--respawn-at-base 1`(새 옵션): 매치 부활(시작 전·라운드 중 모두)을 자기장 안 무작위 자리 대신 늘 자기 팀 시작 위치로 한다. 작은 전투장 맵에서 맵 밖으로 부활하지 않게 한다. 기본 0이라 기존 매치는 그대로다.
+- 판정은 기존 매치 그대로다: 근접 공격 `Slash`(앞 1.2m 중심 반경 1.3m, 피해 20, 준비 0.35초), 시작 체력 100, 1~3라운드 부활 대기, 같은 팀은 맞지 않음.
+- 검증(12.12): 클라이언트 2개 자동 전투(`-TorNetAutoFight`) 60~90초 — 서로 명중 35~53회, 쓰러짐·부활·처치자 기록 정상, 부활 위치 팀 시작 자리 확인. `cargo test` 통과, `Scripts/Test.ps1` ALL PASS 30.
+
 ## 프로토콜 규칙
 
 - 모든 패킷은 `PacketHeader{size, id}`로 시작한다. `size`는 헤더 포함 전체 길이(최대 4096)다.

@@ -1,0 +1,30 @@
+# Tower of Rivals (ToR_Mood) PvP arena server. Ctrl+C stops it.
+#   .\Scripts\RunTorArena.ps1                    # port 7777, teams start 12 m apart, start when 2 teams joined
+#   .\Scripts\RunTorArena.ps1 -StartTeams 1      # start alone (one client test)
+#   .\Scripts\RunTorArena.ps1 -BaseRadius 900    # teams start farther apart
+# No server terrain yet (--map none): the ToR map has no exported collision file, so trees/ruins are not obstacles on the server.
+# No monsters. Deaths respawn at the team's start position (--respawn-at-base 1).
+# Teammates on other PCs connect to <this PC's IPv4>:7777 (open the firewall once, see RunServer.ps1).
+param(
+    [int]$Port = 7777,
+    [int]$StartTeams = 2,
+    [int]$BaseRadius = 600,
+    [double]$TimeScale = 1.0,
+    [switch]$NoBuild
+)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+if (-not $NoBuild) {
+    & cargo build --release -p asc-server --manifest-path (Join-Path $root 'rust\Cargo.toml')
+    if ($LASTEXITCODE -ne 0) { throw 'Rust server build failed.' }
+}
+$exe = Join-Path $root 'rust\target\release\ascension-server.exe'
+if (-not (Test-Path $exe)) { throw "Server not built: $exe" }
+$inv = [Globalization.CultureInfo]::InvariantCulture
+$serverArgs = @('--port', $Port, '--map', 'none', '--match-monsters', 0, '--practice-monsters', 0,
+    '--match-start-teams', $StartTeams, '--match-base-radius', $BaseRadius, '--respawn-at-base', 1,
+    '--match-time-scale', $TimeScale.ToString($inv))
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Push-Location $root
+try { & $exe @serverArgs }
+finally { Pop-Location }
