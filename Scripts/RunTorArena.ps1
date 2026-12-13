@@ -6,6 +6,8 @@
 # Terrain: data/ToR_ForestHill_Play.txt, exported from the client repo (tools/ExportCollision.ps1 -ServerRepo <this repo>).
 # The client must load the same file (RunOnline.ps1 -Map, default) or prediction jumps near walls.
 # No monsters. Deaths respawn at the team's start position (--respawn-at-base 1).
+# Zone (circle) radii at round 1-4 start, scaled from the design (map -> 350m -> 200m -> 80m -> 0) to the 120m arena: 90m -> 42m -> 24m -> 10m -> 0.
+# Players push each other apart (--player-collision 1); dodging passes through.
 # v26: ToR greatsword actions are judged on the server with the demo numbers (--tor-skills 1, HP 2100).
 # Teammates on other PCs connect to <this PC's IPv4>:7777 (open the firewall once, see RunServer.ps1).
 param(
@@ -14,6 +16,7 @@ param(
     [int]$BaseRadius = 600,
     [double]$TimeScale = 1.0,
     [string]$Map = 'data/ToR_ForestHill_Play.txt',
+    [string]$ZoneRadii = '9000,4200,2400,1000',
     [switch]$NoBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -27,7 +30,7 @@ if (-not (Test-Path $exe)) { throw "Server not built: $exe" }
 $inv = [Globalization.CultureInfo]::InvariantCulture
 if ($Map -ne 'none' -and -not (Test-Path (Join-Path $root $Map)) -and -not (Test-Path $Map)) { throw "Collision file not found: $Map (export it from the client repo or use -Map none)" }
 $serverArgs = @('--port', $Port, '--map', $Map, '--match-monsters', 0, '--practice-monsters', 0,
-    '--match-start-teams', $StartTeams, '--match-base-radius', $BaseRadius, '--respawn-at-base', 1, '--tor-skills', 1,
+    '--match-start-teams', $StartTeams, '--match-base-radius', $BaseRadius, '--respawn-at-base', 1, '--tor-skills', 1, '--player-collision', 1, '--zone-radii', $ZoneRadii,
     '--match-time-scale', $TimeScale.ToString($inv))
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Push-Location $root

@@ -14,6 +14,8 @@
 //!   --practice-camps: 연습 방 몬스터를 맵 캠프에 둔다(기본 켬, 매치와 같음). 0이면 예전 증원 몬스터(끝까지 쫓음, 봇 시험용)
 //!   --practice-slam-ms: 연습 방에서 이 주기로 서버 내려찍기 시험 패턴을 낸다(회피 판정 시험용, 기본 끔)
 //!   --match-base-radius: 팀 기지 원의 반지름(cm, 기본 32000 = 맵의 기지 자리). 봇 시험이 두 팀을 가까이 세울 때만 쓴다
+//!   --zone-radii: 라운드 1~4 시작 자기장 반지름(cm, 쉼표 4개, 줄어드는 순). 기본 71000,40000,24000,12000(1km 필드). ToR 대전장 9000,4200,2400,1000
+//!   --player-collision: 1이면 플레이어끼리 겹치지 않게 서버가 밀어낸다(v27 ToR, 구르기 중에는 통과, 기본 0)
 //!   --respawn-at-base: 1이면 매치 부활을 늘 자기 팀 시작 위치로 한다(ToR 작은 대전장용, 기본 0)
 //!   --tor-skills: 1이면 ToR 대검 행동(C_Attack TorSkill)을 데모 수치로 판정한다(v26, room/tor.rs, 기본 0)
 //!   --map: 충돌 지형 파일. 기본값은 현재 폴더나 실행 파일 위쪽 폴더에서 찾는다. none이면 지형 검사를 끈다
@@ -61,8 +63,10 @@ fn run() -> ExitCode {
         start_level: asc_game::progression::DEMO_START_LEVEL,
         respawn_at_base: false,
         tor_skills: false,
+        player_collision: false,
     };
     let mut time_scale = 1.0f32;
+    let mut zone_radii: Option<[f32; 4]> = None;
     let mut rift_time_scale: Option<f32> = None;
     let mut start_teams = options.schedule.start_teams;
     let mut map_path: Option<PathBuf> = Some(platform::find_data_file("data/CombatLab.txt"));
@@ -83,12 +87,23 @@ fn run() -> ExitCode {
             "--practice-camps" => options.practice_camps = value.parse::<i32>().unwrap_or(1) != 0,
             "--match-monsters" => options.match_monsters = value.parse::<i32>().unwrap_or(1) != 0,
             "--match-time-scale" => time_scale = value.parse().unwrap_or(1.0),
+            "--zone-radii" => {
+                let radii: Vec<f32> = value.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+                match <[f32; 4]>::try_from(radii) {
+                    Ok(r) if r.iter().all(|v| v.is_finite() && *v > 0.0) && r.windows(2).all(|w| w[0] >= w[1]) => zone_radii = Some(r),
+                    _ => {
+                        log!("--zone-radii는 줄어드는 양수 4개(cm, 쉼표): {value}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             "--match-rift-time-scale" => rift_time_scale = value.parse().ok(),
             "--match-start-teams" => start_teams = value.parse().unwrap_or(start_teams),
             "--match-xp-scale" => options.xp_scale = value.parse().unwrap_or(1.0),
             "--start-level" => options.start_level = value.parse().unwrap_or(1),
             "--match-base-radius" => options.base_radius = value.parse().ok(),
             "--respawn-at-base" => options.respawn_at_base = value.parse::<i32>().unwrap_or(0) != 0,
+            "--player-collision" => options.player_collision = value.parse::<i32>().unwrap_or(0) != 0,
             "--tor-skills" => options.tor_skills = value.parse::<i32>().unwrap_or(0) != 0,
             "--map" => map_path = (value != "none").then(|| PathBuf::from(value)),
             "--max-sessions" => limits.max_sessions = value.parse().unwrap_or(limits.max_sessions),
@@ -107,6 +122,10 @@ fn run() -> ExitCode {
         options.schedule.rift.open_after_round2_ms = open_after_round2_ms;
     }
     options.schedule.start_teams = start_teams.max(1);
+    if let Some(radii) = zone_radii {
+        options.schedule.zone_radius = radii;
+        log!("자기장 반지름(라운드 1~4 시작): {:?} cm, 4라운드 끝에 0", radii);
+    }
     log!(
         "매치: 시간 배율 {} (한 판 {}초, 균열 대결 {}초), 경험치 배율 {}, {}팀 이상이면 시작, 몬스터 {}",
         time_scale,

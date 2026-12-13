@@ -13,6 +13,7 @@
 use crate::clock::server_time_ms;
 use crate::log;
 use crate::session::{Buffer, SessionHandle};
+mod bodies;
 mod buffs;
 mod downed;
 mod goblin;
@@ -28,7 +29,7 @@ mod visibility;
 use asc_game::combat_rules::{allowed_rewind_ms, capacity_for, clamp_press_time, in_iframe, rules_for, COOLDOWN_SLACK_MS};
 use asc_game::field::FieldLayout;
 use asc_game::loadout::Loadout;
-use asc_game::match_rules::{self, running_phase, MatchSchedule, RunningPhase, ZONE_CENTER, ZONE_RADIUS};
+use asc_game::match_rules::{self, running_phase, MatchSchedule, RunningPhase, ZONE_CENTER};
 use asc_game::monsters::{family, tuning, MonsterEvents, MonsterField, MonsterPlayer, Strike};
 use asc_game::progression::{self, Progress, MONSTER_XP};
 
@@ -143,6 +144,8 @@ pub struct RoomOptions {
     /// v26 ToR 대검 행동 판정(`--tor-skills 1`, room/tor.rs): `C_Attack{TorSkill}`을 데모 수치로 판정하고,
     /// 최대 체력 2100, 방어력·치명타 없음, 격노·버티기 피해 배율을 쓴다.
     pub tor_skills: bool,
+    /// 플레이어끼리 겹치지 않게 밀어낸다(`--player-collision 1`, room/bodies.rs)
+    pub player_collision: bool,
 }
 
 pub enum RoomCommand {
@@ -1271,7 +1274,7 @@ impl Room {
 
     /// 지금 자기장 반지름. 시작 전·결과 표시 중에는 1라운드 크기(맵 전체)
     fn zone_radius(&self, now_ms: u32) -> f32 {
-        self.running(now_ms).map_or(ZONE_RADIUS[0], |(phase, elapsed)| phase.radius_at(elapsed))
+        self.running(now_ms).map_or(self.options.schedule.zone_radius[0], |(phase, elapsed)| phase.radius_at(elapsed))
     }
 
     /// 사람이 한 명이라도 있는 팀 수
@@ -1298,9 +1301,10 @@ impl Room {
         let mut state = make::<SMatchState>();
         state.zone_x = ZONE_CENTER.0;
         state.zone_y = ZONE_CENTER.1;
-        state.zone_radius_from = ZONE_RADIUS[0];
-        state.zone_radius_to = ZONE_RADIUS[0];
-        state.zone_next_radius = ZONE_RADIUS[0];
+        let first = self.options.schedule.zone_radius[0];
+        state.zone_radius_from = first;
+        state.zone_radius_to = first;
+        state.zone_next_radius = first;
         state.teams_alive = self.alive_teams().len() as u8;
         state.respawn_allowed = 1;
         match self.stage {
@@ -2012,6 +2016,8 @@ impl Room {
             self.update_match(now_ms); // 단계 진행·자기장 피해·부활
         }
 
+        self.separate_players(); // 겹친 몸 밀어내기(ToR)
+
         // 입력을 보낸 본인에게 마지막 처리 번호와 확정 상태를 알린다(클라이언트 재조정 기준).
         for member in &mut self.members {
             if !member.ack_dirty {
@@ -2074,6 +2080,7 @@ mod tests {
             respawn_ms: [300, 400, 500],
             pregame_respawn_ms: 100,
             start_teams: 2,
+            zone_radius: match_rules::ZONE_RADIUS,
             // 균열: 2라운드 시작 200ms 뒤 열림, 대기 300, 대결 1000(500부터 축소, 800부터 큰 피해), 합류 200, 보스 800, 부활 200
             rift: match_rules::RiftSchedule {
                 open_after_round2_ms: 200,
@@ -2466,7 +2473,7 @@ mod tests {
         room.update_match(t0 + 400);
         let m = member(&room, 1);
         assert!(!m.dead && m.hp == MAX_HP);
-        assert!(!match_rules::outside_zone(m.position.x, m.position.y, ZONE_RADIUS[0]));
+        assert!(!match_rules::outside_zone(m.position.x, m.position.y, match_rules::ZONE_RADIUS[0]));
         assert!(!room.options.map.as_ref().unwrap().blocked(Vec3 { x: m.position.x, y: m.position.y, z: 92.0 }, 32.0));
         // 3라운드 뒤 축소(4000~4500ms) 중 사망도 마지막 부활 기회(500ms)
         kill(&mut room, 2, t0 + 4200);
@@ -2600,7 +2607,7 @@ mod tests {
         // 기절 시간은 자기장 밖이면 2배로 준다
         let (mut room, t0) = downed_room();
         down(&mut room, 1, 3, t0);
-        place(&mut room, 1, 0.0, ZONE_RADIUS[0] + 1000.0);
+        place(&mut room, 1, 0.0, match_rules::ZONE_RADIUS[0] + 1000.0);
         room.update_downed(t0 + 5_000);
         assert!(member(&room, 1).dead, "outside_zone_bleeds_twice_as_fast");
     }
@@ -2684,6 +2691,52 @@ mod tests {
         tor(&mut room, 1, 0.0, 10, t + 3_700);
         room.update_combat(t + 6_000);
         assert!((member(&room, 2).hp - (2100.0 - 42.0 - 84.0)).abs() < 0.01, "격노 1타 84");
+    }
+
+    fn put_sim(room: &mut Room, id: u32, x: f32, y: f32) {
+        place(room, id, x, y);
+        let index = room.find(id).unwrap();
+        room.members[index].sim.x = x;
+        room.members[index].sim.y = y;
+    }
+
+    #[test]
+    fn player_collision_pushes_overlapping_bodies_apart_but_dodge_passes() {
+        let options = RoomOptions { match_monsters: false, schedule: short_schedule(), player_collision: true, ..RoomOptions::default() };
+        let mut room = Room::new(RoomMode::Match, 1, options);
+        join(&mut room, 1, 1);
+        join(&mut room, 2, 2);
+        put_sim(&mut room, 1, 0.0, 0.0);
+        put_sim(&mut room, 2, 30.0, 0.0);
+        room.separate_players();
+        let (a, b) = ({ member(&room, 1).sim.x }, { member(&room, 2).sim.x });
+        assert!((b - a - bodies::BODY_GAP).abs() < 0.01 && (a + 17.0).abs() < 0.01, "반씩 밀림: {a} {b}");
+        assert!(member(&room, 1).ack_dirty, "확정 상태를 다시 보낸다");
+        // 구르기 중이면 통과
+        put_sim(&mut room, 2, 10.0, 0.0);
+        put_sim(&mut room, 1, 0.0, 0.0);
+        let index = room.find(2).unwrap();
+        room.members[index].sim.dodge_tick = 3;
+        room.separate_players();
+        assert_eq!({ member(&room, 2).sim.x }, 10.0);
+    }
+
+    #[test]
+    fn zone_radii_option_shrinks_the_small_arena() {
+        let mut schedule = short_schedule();
+        schedule.zone_radius = [9000.0, 4200.0, 2400.0, 1000.0];
+        let options = RoomOptions { match_monsters: false, schedule, ..RoomOptions::default() };
+        let mut room = Room::new(RoomMode::Match, 1, options);
+        join(&mut room, 1, 1);
+        join(&mut room, 2, 2);
+        let t0 = start(&mut room, 0);
+        assert_eq!(room.zone_radius(t0 + 10), 9000.0);
+        assert!((room.zone_radius(t0 + 1250) - 6600.0).abs() < 1.0, "1라운드 뒤 축소 중간"); // 1000 + 500 축소의 절반
+        assert_eq!(room.zone_radius(t0 + 1600), 4200.0);
+        let last = t0 + 3 * 1500;
+        assert!((room.zone_radius(last + 500) - 500.0).abs() < 1.0, "4라운드는 0까지");
+        let next = { room.match_state(t0 + 10).zone_next_radius };
+        assert_eq!(next, 4200.0);
     }
 
     #[test]

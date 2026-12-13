@@ -101,6 +101,8 @@ pub struct MatchSchedule {
     /// 이 수 이상의 팀이 들어오면 카운트다운을 시작한다
     pub start_teams: u8,
     pub rift: RiftSchedule,
+    /// 라운드 1~4가 시작할 때의 자기장 반지름(cm). 기본 `ZONE_RADIUS`(1km 필드). 작은 전투장은 `--zone-radii`로 줄인다
+    pub zone_radius: [f32; 4],
 }
 
 impl Default for MatchSchedule {
@@ -117,6 +119,7 @@ impl Default for MatchSchedule {
             pregame_respawn_ms: 3_000,
             start_teams: 2,
             rift: RiftSchedule::default(),
+            zone_radius: ZONE_RADIUS,
         }
     }
 }
@@ -135,6 +138,7 @@ impl MatchSchedule {
             pregame_respawn_ms: s(base.pregame_respawn_ms),
             start_teams: base.start_teams,
             rift: RiftSchedule::scaled(scale),
+            zone_radius: base.zone_radius,
         }
     }
 
@@ -191,10 +195,10 @@ pub fn running_phase(schedule: &MatchSchedule, elapsed_ms: u32) -> RunningPhase 
                 round: round as u8 + 1,
                 start_offset_ms: start,
                 end_offset_ms: round_end,
-                radius_from: ZONE_RADIUS[round],
+                radius_from: schedule.zone_radius[round],
                 // 1~3라운드는 고정, 4라운드는 중앙 한 점까지 계속 준다
-                radius_to: if last { 0.0 } else { ZONE_RADIUS[round] },
-                next_radius: if last { 0.0 } else { ZONE_RADIUS[round + 1] },
+                radius_to: if last { 0.0 } else { schedule.zone_radius[round] },
+                next_radius: if last { 0.0 } else { schedule.zone_radius[round + 1] },
                 damage_percent: ZONE_DAMAGE_PERCENT[round],
                 respawn_wait_ms: (!last).then(|| schedule.respawn_ms[round]),
             };
@@ -206,9 +210,9 @@ pub fn running_phase(schedule: &MatchSchedule, elapsed_ms: u32) -> RunningPhase 
                 round: round as u8 + 1,
                 start_offset_ms: round_end,
                 end_offset_ms: shrink_end,
-                radius_from: ZONE_RADIUS[round],
-                radius_to: ZONE_RADIUS[round + 1],
-                next_radius: ZONE_RADIUS[round + 1],
+                radius_from: schedule.zone_radius[round],
+                radius_to: schedule.zone_radius[round + 1],
+                next_radius: schedule.zone_radius[round + 1],
                 damage_percent: ZONE_DAMAGE_PERCENT[round],
                 // 3라운드 뒤 축소 중 사망도 3라운드 사망으로 친다(마지막 부활 기회)
                 respawn_wait_ms: Some(schedule.respawn_ms[round]),
