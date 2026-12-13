@@ -31,6 +31,9 @@ impl Room {
 
     /// 버프를 뺀 최대 체력(v14: 체력 스탯)
     pub(super) fn base_max_hp(&self, index: usize) -> f32 {
+        if self.options.tor_skills {
+            return self.tor_max_hp(); // v26 ToR: 데모 최대 체력
+        }
         skills::max_hp(self.members[index].loadout.stats)
     }
 

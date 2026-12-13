@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(not(target_endian = "little"))]
 compile_error!("프로토콜은 리틀 엔디언 전용이다.");
 
-pub const VERSION: u16 = 25;
+pub const VERSION: u16 = 26;
 /// v21 정령 구체·거미줄 속도(cm/s). C++ `kMonsterBoltSpeed`와 같다
 pub const MONSTER_BOLT_SPEED: f32 = 1100.0;
 pub const MAX_PACKET_SIZE: u16 = 4096;
@@ -186,8 +186,15 @@ wire_enum! {
         MonsterHowl = 12,
         /// v21 정예 정령 순간이동: center = 새 자리(피해 없음)
         MonsterBlink = 13,
+        /// v26 ToR 대검 행동(--tor-skills 1). C_Attack.charge = TorAction 번호. 알릴 때 monster_id = 번호 + 1
+        TorSkill = 14,
     }
 }
+
+/// v26 ToR 최대 체력(데모 HpMax)
+pub const TOR_MAX_HP: f32 = 2100.0;
+/// v26 ToR 공격력(데모 30 + 4 × (레벨 11 - 1))
+pub const TOR_ATTACK: f32 = 70.0;
 
 wire_enum! {
     HitResult: u8 {
@@ -1181,7 +1188,7 @@ mod tests {
         assert_eq!(RoomMode::from_raw(2), None);
         assert_eq!(MatchPhase::from_raw(5), None);
         assert_eq!(AttackKind::from_raw(0), None);
-        assert_eq!(AttackKind::from_raw(14), None);
+        assert_eq!(AttackKind::from_raw(15), None);
         assert_eq!(MonsterState::from_raw(7), None);
     }
 

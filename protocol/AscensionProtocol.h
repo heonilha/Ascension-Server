@@ -15,7 +15,7 @@
 
 namespace asc::proto
 {
-    inline constexpr std::uint16_t kVersion = 25;
+    inline constexpr std::uint16_t kVersion = 26;
     inline constexpr std::uint16_t kMaxPacketSize = 4096;
     inline constexpr std::size_t kNameLength = 32;     // UTF-8, 널 문자 포함
     inline constexpr std::uint8_t kMaxPracticePlayers = 3; // 연습 방 최대 인원
@@ -135,7 +135,28 @@ namespace asc::proto
         MonsterPool = 11,  // v21 독거미 독 장판: hitServerMs에 center에 떨어져 halfAngle초 동안 남는다(장판 피해도 이 종류)
         MonsterHowl = 12,  // v21 야수 우두머리 포효(피해 없음): radius 안 무리의 공격이 빨라진다
         MonsterBlink = 13, // v21 정예 정령 순간이동: center = 새 자리(피해 없음)
+        // v26 ToR(Tower of Rivals) 대검 행동(서버 --tor-skills 1). C_Attack.charge = TorAction 번호.
+        // S_AttackStart로 알릴 때 monsterId = TorAction 번호 + 1(몬스터 아님), center·radius·yaw·halfAngle = 판정 범위
+        TorSkill = 14,
     };
+
+    // v26 ToR 행동 번호(C_Attack.charge). 수치는 ToR_Mood 데모(원고 6-2·7-2)와 같다: 공격력 70(레벨 11) × 배율
+    enum class TorAction : std::uint8_t
+    {
+        Smash = 0,     // 강타: 앞 2.8m 가장 가까운 적 하나 200%, 경직 0.5초
+        Leap = 1,      // 도약 강타: 최대 7m 도약(서버가 옮김), 착지 반경 3m 150%, 경직 0.4초
+        Rage = 2,      // 격노: 8초 주는 피해 +20%, 받는 피해 +10%, 공격 속도 +10%
+        Quake = 3,     // 지진참: 1초 준비, 앞 8m × 폭 3m 700%, 경직 1.2초
+        Spin = 4,      // 회전베기: 주변 3m 80% × 3회
+        Brace = 5,     // 버티기: 2초 받는 피해 -40%, 끝날 때 주변 2.5m 100% + 3m 밀침
+        WaveShot = 6,  // 검기 발사: 앞 15m 직선 첫 적 220%
+        Judgment = 7,  // 심판의 검: 15m 안 가장 가까운 적 자리(없으면 앞 8m), 1.5초 뒤 반경 5m 700%
+        Combo1 = 10,   // 기본 1타 100%
+        Combo2 = 11,   // 기본 2타 100%
+        Combo3 = 12,   // 기본 3타 150%
+    };
+    inline constexpr float kTorMaxHp = 2100.f;  // v26 ToR 최대 체력(데모 HpMax)
+    inline constexpr float kTorAttack = 70.f;   // v26 ToR 공격력(데모 30 + 4 × (레벨 11 - 1))
     inline constexpr float kMonsterBoltSpeed = 1100.f; // v21 정령 구체·거미줄 속도(cm/s)
 
     enum class HitResult : std::uint8_t

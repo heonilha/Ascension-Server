@@ -6,6 +6,7 @@
 # Terrain: data/ToR_ForestHill_Play.txt, exported from the client repo (tools/ExportCollision.ps1 -ServerRepo <this repo>).
 # The client must load the same file (RunOnline.ps1 -Map, default) or prediction jumps near walls.
 # No monsters. Deaths respawn at the team's start position (--respawn-at-base 1).
+# v26: ToR greatsword actions are judged on the server with the demo numbers (--tor-skills 1, HP 2100).
 # Teammates on other PCs connect to <this PC's IPv4>:7777 (open the firewall once, see RunServer.ps1).
 param(
     [int]$Port = 7777,
@@ -26,7 +27,7 @@ if (-not (Test-Path $exe)) { throw "Server not built: $exe" }
 $inv = [Globalization.CultureInfo]::InvariantCulture
 if ($Map -ne 'none' -and -not (Test-Path (Join-Path $root $Map)) -and -not (Test-Path $Map)) { throw "Collision file not found: $Map (export it from the client repo or use -Map none)" }
 $serverArgs = @('--port', $Port, '--map', $Map, '--match-monsters', 0, '--practice-monsters', 0,
-    '--match-start-teams', $StartTeams, '--match-base-radius', $BaseRadius, '--respawn-at-base', 1,
+    '--match-start-teams', $StartTeams, '--match-base-radius', $BaseRadius, '--respawn-at-base', 1, '--tor-skills', 1,
     '--match-time-scale', $TimeScale.ToString($inv))
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Push-Location $root

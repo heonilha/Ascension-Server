@@ -21,6 +21,7 @@ mod meditate;
 mod rift;
 mod skills;
 mod status;
+mod tor;
 mod traits;
 mod visibility;
 
@@ -139,6 +140,9 @@ pub struct RoomOptions {
     /// ToR 대전장(`--respawn-at-base 1`): 매치 부활을 자기장 안 무작위 자리 대신 늘 자기 팀 시작 위치로 한다.
     /// 작은 전투장 맵에서 `--match-base-radius`와 함께 써서 맵 밖으로 부활하지 않게 한다.
     pub respawn_at_base: bool,
+    /// v26 ToR 대검 행동 판정(`--tor-skills 1`, room/tor.rs): `C_Attack{TorSkill}`을 데모 수치로 판정하고,
+    /// 최대 체력 2100, 방어력·치명타 없음, 격노·버티기 피해 배율을 쓴다.
+    pub tor_skills: bool,
 }
 
 pub enum RoomCommand {
@@ -367,8 +371,11 @@ struct Member {
     meditation: Option<meditate::Meditation>,
     /// 마지막으로 피해를 받은 시각(살리기 채널링 취소)
     last_hurt_ms: u32,
+    /// v26 ToR 행동 상태(room/tor.rs)
+    tor: tor::TorState,
 }
 
+#[derive(Clone)]
 struct ActiveAttack {
     attack_id: u32,
     attacker_id: u32,
@@ -400,6 +407,8 @@ struct ActiveAttack {
     resolved: Vec<u32>,
     /// v20: 투사체 명중(화살·검기 스킬). 근접 높이 제한을 받지 않는다
     ranged: bool,
+    /// v26 ToR 행동 번호(알릴 때 monster_id = 번호 + 1)
+    tor_action: Option<u8>,
 }
 
 /// v21 독 장판 하나
@@ -440,6 +449,7 @@ impl ActiveAttack {
             cancelled: false,
             resolved: Vec::new(),
             ranged: false,
+            tor_action: None,
         }
     }
 }
@@ -761,7 +771,7 @@ impl Room {
             credit_time: Instant::now(),
             dropped_inputs: 0,
             last_drop_log: None,
-            hp: MAX_HP,
+            hp: if self.options.tor_skills { TOR_MAX_HP } else { MAX_HP },
             dead: false,
             protected_until_ms: 0,
             respawn_at_ms: None,
@@ -801,6 +811,7 @@ impl Room {
             downed: None,
             meditation: None,
             last_hurt_ms: 0,
+            tor: tor::TorState::default(),
         };
 
         self.goblin.dirty = true; // 황금 고블린 상태를 새로 온 사람에게도
@@ -1048,6 +1059,14 @@ impl Room {
         self.meditation_interrupted(player_id, now_ms);
         let kind = AttackKind::from_raw(packet.kind);
 
+        // v26 ToR 대검 행동(room/tor.rs)
+        if kind == Some(AttackKind::TorSkill) {
+            if self.options.tor_skills && self.mode == RoomMode::Match {
+                self.tor_attack(index, yaw, packet.charge, now_ms);
+            }
+            return;
+        }
+
         // 활 기본 공격(v16): 화살 투사체. 몬스터와 매치의 다른 팀 플레이어를 친다
         if kind == Some(AttackKind::Arrow) {
             self.bow_attack(index, yaw, packet.charge, now_ms);
@@ -1162,7 +1181,8 @@ impl Room {
         member.respawn_at_ms = None;
         member.rift_gate = None;
         member.gate_hold = None;
-        member.hp = asc_game::skills::max_hp(member.loadout.stats); // 거대화는 아래 reset_skills가 끈다
+        member.hp = if self.options.tor_skills { TOR_MAX_HP } else { asc_game::skills::max_hp(member.loadout.stats) }; // 거대화는 아래 reset_skills가 끈다
+        member.tor.reset_life();
         member.protected_until_ms = now_ms + RESPAWN_PROTECTION_MS;
         member.position = position;
         member.velocity = Vec3::zeroed();
@@ -1226,7 +1246,7 @@ impl Room {
             // 부채꼴은 중심 사이 거리 기준 사거리를 알린다(판정은 radius + 몸 반지름으로 한다).
             start.radius = if attack.half_angle > 0.0 { attack.radius + BODY_RADIUS } else { attack.radius };
             start.damage = attack.damage;
-            start.monster_id = attack.monster_id;
+            start.monster_id = attack.tor_action.map_or(attack.monster_id, |a| a as u16 + 1);
             start.yaw = attack.yaw;
             start.half_angle = attack.half_angle;
             self.broadcast(buffer(&start));
@@ -1836,12 +1856,16 @@ impl Room {
 
     fn resolve(&mut self, attack: &ActiveAttack, index: usize, allowed_rewind_ms: u32) {
         // 거대화, 공격자의 인간 학살자, 방어력(v14: 체력 스탯)
-        let taken = self.taken_scale(index, attack.hit_ms)
-            * self.player_damage_scale(attack.attacker_id)
-            * asc_game::skills::armor_scale(self.members[index].loadout.stats);
+        let taken = if self.options.tor_skills {
+            self.tor_taken_scale(index, attack.hit_ms) // ToR: 방어력·학살자 없음, 격노·버티기만
+        } else {
+            self.taken_scale(index, attack.hit_ms)
+                * self.player_damage_scale(attack.attacker_id)
+                * asc_game::skills::armor_scale(self.members[index].loadout.stats)
+        };
         let max_hp = self.max_hp_of(index, attack.hit_ms);
         // v17 치명타: 공격한 플레이어의 민첩(확률)·힘(배율). 몬스터·서버 공격은 없음. 빗나가도 굴리지만 결과에 쓰이지 않는다
-        let crit_scale = match self.find(attack.attacker_id).filter(|_| attack.attacker_id != 0) {
+        let crit_scale = match self.find(attack.attacker_id).filter(|_| attack.attacker_id != 0 && !self.options.tor_skills) {
             Some(attacker) => {
                 let stats = self.members[attacker].loadout.stats;
                 if self.rng.range(0.0, 1.0) < asc_game::skills::crit_chance(stats) { asc_game::skills::crit_multiplier(stats) } else { 1.0 }
@@ -1948,7 +1972,7 @@ impl Room {
             }
         }
         let (cause, killer) = match attack.kind {
-            AttackKind::Slash => (DeathCause::Player, attack.attacker_id),
+            AttackKind::Slash | AttackKind::TorSkill => (DeathCause::Player, attack.attacker_id),
             _ => (DeathCause::Monster, 0),
         };
         if hit && was_downed {
@@ -1982,6 +2006,7 @@ impl Room {
         self.update_skill_shots(now_ms, dt); // 스킬 투사체
         self.update_meditation(now_ms); // v18 명상 회복
         self.update_buffs(now_ms); // 거대화 끝
+        self.update_tor(now_ms); // v26 ToR 도약 착지
         self.update_combat(now_ms); // 명중 시각이 지난 공격을 판정한다
         if self.mode == RoomMode::Match {
             self.update_match(now_ms); // 단계 진행·자기장 피해·부활
@@ -2578,6 +2603,87 @@ mod tests {
         place(&mut room, 1, 0.0, ZONE_RADIUS[0] + 1000.0);
         room.update_downed(t0 + 5_000);
         assert!(member(&room, 1).dead, "outside_zone_bleeds_twice_as_fast");
+    }
+
+    /// v26 ToR 대전장 방(지형 없음, 대검 행동 판정 켬). 팀 1: 1, 팀 2: 2·3
+    fn tor_room() -> (Room, u32) {
+        let options = RoomOptions { match_monsters: false, schedule: short_schedule(), tor_skills: true, ..RoomOptions::default() };
+        let mut room = Room::new(RoomMode::Match, 1, options);
+        join(&mut room, 1, 1);
+        join(&mut room, 2, 2);
+        join(&mut room, 3, 2);
+        let t0 = start(&mut room, 0);
+        for id in 1..=3 {
+            let index = room.find(id).unwrap();
+            room.members[index].protected_until_ms = 0;
+            room.members[index].hp = TOR_MAX_HP;
+        }
+        place(&mut room, 1, 0.0, 0.0);
+        place(&mut room, 2, 5000.0, 0.0);
+        place(&mut room, 3, 0.0, 5000.0);
+        (room, t0 + 10)
+    }
+
+    fn tor(room: &mut Room, id: u32, yaw: f32, action: u8, now: u32) {
+        let index = room.find(id).unwrap();
+        room.tor_attack(index, yaw, action as f32, now);
+    }
+
+    #[test]
+    fn tor_quake_hits_the_line_for_700_percent_and_waits_for_cooldown() {
+        let (mut room, t) = tor_room();
+        assert_eq!(member(&room, 2).hp, 2100.0); // 데모 최대 체력
+        place(&mut room, 2, 500.0, 0.0); // 앞 5m
+        place(&mut room, 3, 500.0, 400.0); // 옆 4m(폭 밖)
+        tor(&mut room, 1, 0.0, 3, t);
+        room.update_combat(t + 5_000);
+        assert_eq!(member(&room, 2).hp, 2100.0 - 490.0, "지진참 70 × 700%");
+        assert_eq!(member(&room, 3).hp, 2100.0, "직선 폭 밖");
+        assert!(status::active(member(&room, 2).stun_until_ms, t + 1_500), "넘어뜨림 1.2초");
+        tor(&mut room, 1, 0.0, 3, t + 10_000);
+        assert!(room.attacks.is_empty(), "재사용 40초 전에는 거부");
+    }
+
+    #[test]
+    fn tor_smash_hits_only_the_nearest_enemy_in_front() {
+        let (mut room, t) = tor_room();
+        place(&mut room, 2, 150.0, 0.0);
+        place(&mut room, 3, 220.0, 40.0);
+        tor(&mut room, 1, 0.0, 0, t);
+        room.update_combat(t + 5_000);
+        assert_eq!((member(&room, 2).hp, member(&room, 3).hp), (2100.0 - 140.0, 2100.0));
+    }
+
+    #[test]
+    fn tor_leap_moves_the_caster_next_to_the_target_and_hits_around_the_landing() {
+        let (mut room, t) = tor_room();
+        place(&mut room, 2, 600.0, 0.0);
+        tor(&mut room, 1, 90.0, 1, t); // 바라보는 쪽과 달라도 9m 안 적에게 뛴다
+        room.update_tor(t + 1_000);
+        let p = member(&room, 1).position;
+        assert!((p.x - 480.0).abs() < 1.0 && p.y.abs() < 1.0, "적 앞 1.2m에 착지: ({}, {})", { p.x }, { p.y });
+        room.update_combat(t + 5_000);
+        assert_eq!(member(&room, 2).hp, 2100.0 - 105.0, "도약 강타 150%");
+    }
+
+    #[test]
+    fn tor_brace_and_rage_scale_damage_and_combo_goes_in_order() {
+        let (mut room, t) = tor_room();
+        place(&mut room, 2, 150.0, 0.0);
+        tor(&mut room, 2, 180.0, 5, t); // 2: 버티기(받는 피해 -40%)
+        tor(&mut room, 1, 0.0, 12, t); // 1: 3타부터는 거부
+        assert!(room.attacks.iter().all(|a| a.attacker_id != 1));
+        tor(&mut room, 1, 0.0, 10, t); // 1타 100% × 0.6
+        room.update_combat(t + 1_000);
+        assert!((member(&room, 2).hp - (2100.0 - 42.0)).abs() < 0.01);
+        room.update_combat(t + 2_500); // 버티기 끝: 주변 2.5m 100% + 3m 밀침
+        assert!((member(&room, 1).hp - (2100.0 - 70.0)).abs() < 0.01, "버티기 끝 밀침 100%");
+        assert!(member(&room, 1).position.x < -250.0, "3m 밀려남");
+        place(&mut room, 1, 0.0, 0.0);
+        tor(&mut room, 1, 0.0, 2, t + 3_000); // 격노: +20%
+        tor(&mut room, 1, 0.0, 10, t + 3_700);
+        room.update_combat(t + 6_000);
+        assert!((member(&room, 2).hp - (2100.0 - 42.0 - 84.0)).abs() < 0.01, "격노 1타 84");
     }
 
     #[test]
