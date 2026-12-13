@@ -2,7 +2,9 @@
 #   .\Scripts\RunTorArena.ps1                    # port 7777, teams start 12 m apart, start when 2 teams joined
 #   .\Scripts\RunTorArena.ps1 -StartTeams 1      # start alone (one client test)
 #   .\Scripts\RunTorArena.ps1 -BaseRadius 900    # teams start farther apart
-# No server terrain yet (--map none): the ToR map has no exported collision file, so trees/ruins are not obstacles on the server.
+#   .\Scripts\RunTorArena.ps1 -Map none          # no server terrain (clients must then use RunOnline.ps1 -Map none)
+# Terrain: data/ToR_ForestHill_Play.txt, exported from the client repo (tools/ExportCollision.ps1 -ServerRepo <this repo>).
+# The client must load the same file (RunOnline.ps1 -Map, default) or prediction jumps near walls.
 # No monsters. Deaths respawn at the team's start position (--respawn-at-base 1).
 # Teammates on other PCs connect to <this PC's IPv4>:7777 (open the firewall once, see RunServer.ps1).
 param(
@@ -10,6 +12,7 @@ param(
     [int]$StartTeams = 2,
     [int]$BaseRadius = 600,
     [double]$TimeScale = 1.0,
+    [string]$Map = 'data/ToR_ForestHill_Play.txt',
     [switch]$NoBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -21,7 +24,8 @@ if (-not $NoBuild) {
 $exe = Join-Path $root 'rust\target\release\ascension-server.exe'
 if (-not (Test-Path $exe)) { throw "Server not built: $exe" }
 $inv = [Globalization.CultureInfo]::InvariantCulture
-$serverArgs = @('--port', $Port, '--map', 'none', '--match-monsters', 0, '--practice-monsters', 0,
+if ($Map -ne 'none' -and -not (Test-Path (Join-Path $root $Map)) -and -not (Test-Path $Map)) { throw "Collision file not found: $Map (export it from the client repo or use -Map none)" }
+$serverArgs = @('--port', $Port, '--map', $Map, '--match-monsters', 0, '--practice-monsters', 0,
     '--match-start-teams', $StartTeams, '--match-base-radius', $BaseRadius, '--respawn-at-base', 1,
     '--match-time-scale', $TimeScale.ToString($inv))
 [Console]::OutputEncoding = [Text.Encoding]::UTF8

@@ -106,9 +106,11 @@ C++ 서버를 Rust로 옮겼고(2026-11-16, 봇 시나리오 27개 동일 통과
 ```powershell
 .\Scripts\RunTorArena.ps1                 # 포트 7777, 두 팀이 12m 떨어져 시작, 2팀 모이면 10초 뒤 시작
 .\Scripts\RunTorArena.ps1 -StartTeams 1   # 혼자 시험
+.\Scripts\RunTorArena.ps1 -Map none       # 지형 끄기(클라이언트도 RunOnline.ps1 -Map none)
 ```
 
-- `--map none`(ToR 맵 충돌 파일이 아직 없음), 몬스터 없음, `--match-base-radius 600`(팀 기지 6m 원), `--respawn-at-base 1`.
+- 지형 `data/ToR_ForestHill_Play.txt`(12.13): 클라이언트 저장소 `tools/ExportCollision.ps1 -ServerRepo <이 저장소>`가 만든다(손으로 고치지 않는다). 시작 자리 = (0, 0), ±60m 가장자리 벽 4개. 클라이언트 예측도 같은 파일(`-TorMap`)을 읽어야 한다. **지금 파일은 불완전**(내보낸 PC에 Fab 팩이 없어 폐허·나무가 빠지고 언덕 8개·가장자리 벽만): 팩 있는 PC에서 다시 내보내야 한다. 시험 `rust/crates/game/tests/tor_arena.rs`(팀 시작 자리 열림·가장자리 벽 막힘)는 다시 내보내도 그대로 쓴다.
+- 몬스터 없음, `--match-base-radius 600`(팀 기지 6m 원), `--respawn-at-base 1`.
 - `--respawn-at-base 1`(새 옵션): 매치 부활(시작 전·라운드 중 모두)을 자기장 안 무작위 자리 대신 늘 자기 팀 시작 위치로 한다. 작은 전투장 맵에서 맵 밖으로 부활하지 않게 한다. 기본 0이라 기존 매치는 그대로다.
 - 판정은 기존 매치 그대로다: 근접 공격 `Slash`(앞 1.2m 중심 반경 1.3m, 피해 20, 준비 0.35초), 시작 체력 100, 1~3라운드 부활 대기, 같은 팀은 맞지 않음.
 - 검증(12.12): 클라이언트 2개 자동 전투(`-TorNetAutoFight`) 60~90초 — 서로 명중 35~53회, 쓰러짐·부활·처치자 기록 정상, 부활 위치 팀 시작 자리 확인. `cargo test` 통과, `Scripts/Test.ps1` ALL PASS 30.
