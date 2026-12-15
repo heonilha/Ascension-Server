@@ -23,6 +23,57 @@ pub const DEMO_START_LEVEL: u8 = 12;
 /// v21: 4 야수, 5 우두머리, 6 골렘, 7 골렘 정예, 8 정령, 9 정령 정예, 10 독거미, 11 독거미 정예
 pub const MONSTER_XP: [u32; 13] = [8, 12, 40, 0, 6, 40, 30, 75, 14, 45, 14, 45, 14];
 
+/// 레벨 곡선. Ascension(기본)과 ToR(원고 5-4, `--tor-skills 1` 방)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Curve {
+    #[default]
+    Ascension,
+    Tor,
+}
+
+/// ToR 경험치 단위 u(원고 5-4: 일반 몬스터 1마리). 서버 정수 경험치 10 = 1u(현상금 2.4u 같은 소수를 담으려고)
+pub const TOR_U: u32 = 10;
+/// ToR 최대 레벨(원고 18)
+pub const TOR_MAX_LEVEL: u8 = 18;
+
+impl Curve {
+    pub fn max_level(self) -> u8 {
+        match self {
+            Curve::Ascension => MAX_LEVEL,
+            Curve::Tor => TOR_MAX_LEVEL,
+        }
+    }
+
+    /// `level`에서 다음 레벨까지. 최대 레벨이면 0
+    pub fn xp_to_next(self, level: u8) -> u32 {
+        match self {
+            Curve::Ascension => xp_to_next(level),
+            // 원고 5-4: 10 + (레벨 − 1) u. Lv15부터 크게 늘리는 폭은 아직 미정(클라이언트 데모와 같이 그대로)
+            Curve::Tor if level >= TOR_MAX_LEVEL => 0,
+            Curve::Tor => (10 + level.max(1) as u32 - 1) * TOR_U,
+        }
+    }
+
+    /// 1레벨 0 경험치에서 `level`까지
+    pub fn total_xp_for(self, level: u8) -> u32 {
+        (1..level.min(self.max_level())).map(|l| self.xp_to_next(l)).sum()
+    }
+}
+
+/// ToR 몬스터 처치 경험치(원고 8-2 u 단위 × TOR_U). 원거리 졸개 5u = 데모 1인 라운드와 같은 값(4마리 = Lv11→12)
+pub fn tor_monster_xp(kind: u8) -> u32 {
+    match kind {
+        crate::monsters::family::TOR_RANGED => 5 * TOR_U,
+        _ => TOR_U,
+    }
+}
+
+/// ToR 처치 현상금(원고 8-3): 4u × (1 + 0.2 × (상대 레벨 − 내 레벨)), 0.5배(2u)~2배(8u)
+pub fn tor_kill_xp(killer: u8, victim: u8) -> u32 {
+    let tenths = (10 + 2 * (victim as i32 - killer as i32)).clamp(5, 20) as u32; // 배율 × 10
+    4 * TOR_U * tenths / 10
+}
+
 /// `level`에서 다음 레벨까지 필요한 경험치. 최대 레벨이면 0.
 pub fn xp_to_next(level: u8) -> u32 {
     if level >= MAX_LEVEL {
@@ -59,32 +110,47 @@ pub struct Progress {
     pub skill_points: u8,
     pub awakening_points: u8,
     pub stat_points: u16,
+    /// 레벨 곡선(ToR 방은 `Curve::Tor`)
+    pub curve: Curve,
 }
 
 impl Default for Progress {
     fn default() -> Self {
         // 1레벨에 첫 스킬 포인트 1개
-        Progress { level: 1, xp: 0, skill_points: 1, awakening_points: 0, stat_points: 0 }
+        Progress { level: 1, xp: 0, skill_points: 1, awakening_points: 0, stat_points: 0, curve: Curve::Ascension }
     }
 }
 
 impl Progress {
     /// `level` 레벨 0 경험치에서 시작하는 진행(그 레벨까지 받는 포인트를 모두 받은 상태). 0·1은 기본값.
     pub fn at_level(level: u8) -> Self {
-        let mut p = Progress::default();
-        p.gain(total_xp_for(level.clamp(1, MAX_LEVEL)));
+        Self::at_level_on(level, Curve::Ascension)
+    }
+
+    /// `curve` 곡선으로 `level` 레벨 0 경험치
+    pub fn at_level_on(level: u8, curve: Curve) -> Self {
+        let mut p = Progress { curve, ..Progress::default() };
+        p.gain(curve.total_xp_for(level.clamp(1, curve.max_level())));
         p
     }
 
+    /// 다음 레벨까지(이 진행의 곡선)
+    pub fn xp_to_next(&self) -> u32 {
+        self.curve.xp_to_next(self.level)
+    }
+
     /// 경험치를 더하고 오른 레벨 수를 돌려준다. 최대 레벨에서는 경험치가 더 쌓이지 않는다.
+    /// 포인트 규칙은 곡선과 상관없이 같다(ToR 클라이언트는 포인트를 쓰지 않는다).
     pub fn gain(&mut self, amount: u32) -> u8 {
+        let curve = self.curve;
+        let max_level = curve.max_level();
         let mut gained = 0;
-        if self.level >= MAX_LEVEL {
+        if self.level >= max_level {
             return 0;
         }
         self.xp += amount;
-        while self.level < MAX_LEVEL && self.xp >= xp_to_next(self.level) {
-            self.xp -= xp_to_next(self.level);
+        while self.level < max_level && self.xp >= curve.xp_to_next(self.level) {
+            self.xp -= curve.xp_to_next(self.level);
             self.level += 1;
             gained += 1;
             self.stat_points += STAT_POINTS_PER_LEVEL;
@@ -95,7 +161,7 @@ impl Progress {
                 self.awakening_points += 1;
             }
         }
-        if self.level >= MAX_LEVEL {
+        if self.level >= max_level {
             self.xp = 0;
         }
         gained
@@ -153,5 +219,20 @@ mod tests {
         p.gain(total_xp_for(5));
         p.gain(player_kill_xp(5, 7));
         assert!(p.level >= 7, "bounty_lifts_killer_to_victim_level");
+    }
+
+    #[test]
+    fn tor_curve_follows_design_5_4_and_bounty_8_3() {
+        let c = Curve::Tor;
+        assert_eq!((c.xp_to_next(1), c.xp_to_next(11), c.xp_to_next(17), c.xp_to_next(18)), (100, 200, 260, 0));
+        assert_eq!(c.total_xp_for(4), 330, "Lv4 누적 33u");
+        let mut p = Progress::at_level_on(11, c);
+        assert_eq!((p.level, p.xp), (11, 0));
+        for _ in 0..4 {
+            p.gain(tor_monster_xp(crate::monsters::family::TOR_RANGED));
+        }
+        assert_eq!((p.level, p.xp), (12, 0), "원거리 졸개 4마리 = Lv11→12");
+        assert_eq!(Progress::at_level_on(30, c).level, 18);
+        assert_eq!((tor_kill_xp(5, 5), tor_kill_xp(5, 7), tor_kill_xp(5, 1), tor_kill_xp(1, 18)), (40, 56, 20, 80));
     }
 }

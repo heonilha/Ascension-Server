@@ -562,7 +562,7 @@ fn progress_packet(member: &Member, gained_xp: u32, reason: ProgressReason, leve
     packet.player_id = member.player_id;
     packet.level = p.level;
     packet.xp = p.xp;
-    packet.xp_to_next = progression::xp_to_next(p.level);
+    packet.xp_to_next = p.xp_to_next();
     packet.skill_points = p.skill_points;
     packet.awakening_points = p.awakening_points;
     packet.stat_points = p.stat_points;
@@ -796,7 +796,7 @@ impl Room {
             protected_until_ms: 0,
             respawn_at_ms: None,
             eliminated: false,
-            progress: Progress::at_level(self.options.start_level),
+            progress: Progress::at_level_on(self.options.start_level, self.curve()),
             rtt_ms: 0,
             dodges: VecDeque::new(),
             last_attack_ms: 0,
@@ -895,6 +895,11 @@ impl Room {
     }
 
     /// 경험치를 주고 모두에게 알린다(배율 적용, 최소 1).
+    /// 레벨 곡선: ToR 방(`--tor-skills 1`)은 원고 5-4
+    fn curve(&self) -> progression::Curve {
+        if self.options.tor_skills { progression::Curve::Tor } else { progression::Curve::Ascension }
+    }
+
     fn award_xp(&mut self, player_id: u32, base: u32, reason: ProgressReason) {
         let Some(index) = self.find(player_id) else { return };
         let scale = if self.options.xp_scale > 0.0 { self.options.xp_scale } else { 1.0 };
@@ -914,8 +919,9 @@ impl Room {
 
     /// 한 판을 새로 시작할 때 모두 1레벨로
     fn reset_progress(&mut self) {
+        let curve = self.curve();
         for member in &mut self.members {
-            member.progress = Progress::at_level(self.options.start_level);
+            member.progress = Progress::at_level_on(self.options.start_level, curve);
             member.gold = 0;
             member.loadout = Loadout::default();
             member.last_combat_ms = None;
@@ -1727,7 +1733,11 @@ impl Room {
                     continue; // 황금 고블린: 경험치 대신 잡은 팀에 골드
                 }
                 // 처치한 사람(막타)과 30m 안의 팀원(매치)에게 같은 경험치(기획 12.05 G14)
-                let xp = MONSTER_XP[(hit.kind as usize).min(MONSTER_XP.len() - 1)];
+                let xp = if self.options.tor_skills {
+                    progression::tor_monster_xp(hit.kind)
+                } else {
+                    MONSTER_XP[(hit.kind as usize).min(MONSTER_XP.len() - 1)]
+                };
                 self.award_xp(hit.attacker_id, xp, ProgressReason::Monster);
                 for mate in self.xp_sharers(hit.attacker_id) {
                     self.award_xp(mate, xp, ProgressReason::Monster);
@@ -2030,7 +2040,12 @@ impl Room {
         let victim_level = self.members[victim].progress.level;
         self.gain_trait_stack(killer, TraitKind::HumanSlayer); // 인간 학살자(균열 안 처치 포함)
         if let Some(killer_index) = self.find(killer) {
-            let xp = progression::player_kill_xp(self.members[killer_index].progress.level, victim_level);
+            let killer_level = self.members[killer_index].progress.level;
+            let xp = if self.options.tor_skills {
+                progression::tor_kill_xp(killer_level, victim_level) // 원고 8-3 현상금
+            } else {
+                progression::player_kill_xp(killer_level, victim_level)
+            };
             self.award_xp(killer, xp, ProgressReason::Player);
         }
     }
@@ -2826,6 +2841,20 @@ mod tests {
         step_monsters(&mut room, t, 800);
         let hp = room.monsters.as_ref().unwrap().monster(id).map(|m| m.hp);
         assert_eq!(hp, Some(family::TOR_HP - 70.0), "화살이 졸개에게 닿음");
+    }
+
+    #[test]
+    fn tor_kills_use_the_design_curve_and_bounty() {
+        let (mut room, t, id) = tor_room_with_ranged(150.0, 0.0);
+        assert_eq!(member(&room, 1).progress.xp_to_next(), 100, "ToR 곡선: Lv1 → 10u");
+        room.monsters.as_mut().unwrap().monster_mut(id).unwrap().hp = 50.0;
+        tor(&mut room, 1, 0.0, 10, t);
+        step_monsters(&mut room, t, 600);
+        assert_eq!(member(&room, 1).progress.xp, 50, "원거리 졸개 5u");
+        // 처치 현상금(같은 레벨 4u)
+        let victim = room.find(2).unwrap();
+        room.reward_player_kill(victim, 1);
+        assert_eq!((member(&room, 1).progress.level, member(&room, 1).progress.xp), (1, 90));
     }
 
     #[test]

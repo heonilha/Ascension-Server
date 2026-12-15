@@ -19,6 +19,10 @@ param(
     [string]$Map = 'data/ToR_ForestHill_Play.txt',
     [string]$ZoneRadii = '9000,4200,2400,1000',
     [int]$Ranged = 4,
+    # Start level on the ToR curve (design 5-4, max 18). 11 = current demo (all skills open); 1 = as designed.
+    [int]$StartLevel = 11,
+    # XP multiplier (tests: 4 = one ranged minion takes level 11 to 12)
+    [double]$XpScale = 1.0,
     [switch]$NoBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -32,7 +36,7 @@ if (-not (Test-Path $exe)) { throw "Server not built: $exe" }
 $inv = [Globalization.CultureInfo]::InvariantCulture
 if ($Map -ne 'none' -and -not (Test-Path (Join-Path $root $Map)) -and -not (Test-Path $Map)) { throw "Collision file not found: $Map (export it from the client repo or use -Map none)" }
 $serverArgs = @('--port', $Port, '--map', $Map, '--match-monsters', 0, '--practice-monsters', 0,
-    '--match-start-teams', $StartTeams, '--match-base-radius', $BaseRadius, '--respawn-at-base', 1, '--tor-skills', 1, '--player-collision', 1, '--zone-radii', $ZoneRadii, '--tor-ranged', $Ranged,
+    '--match-start-teams', $StartTeams, '--match-base-radius', $BaseRadius, '--respawn-at-base', 1, '--tor-skills', 1, '--player-collision', 1, '--zone-radii', $ZoneRadii, '--tor-ranged', $Ranged, '--start-level', $StartLevel, '--match-xp-scale', $XpScale.ToString($inv),
     '--match-time-scale', $TimeScale.ToString($inv))
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Push-Location $root
