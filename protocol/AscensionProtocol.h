@@ -15,7 +15,7 @@
 
 namespace asc::proto
 {
-    inline constexpr std::uint16_t kVersion = 28;
+    inline constexpr std::uint16_t kVersion = 29;
     inline constexpr std::uint16_t kMaxPacketSize = 4096;
     inline constexpr std::size_t kNameLength = 32;     // UTF-8, 널 문자 포함
     inline constexpr std::uint8_t kMaxPracticePlayers = 3; // 연습 방 최대 인원
@@ -181,6 +181,7 @@ namespace asc::proto
         Hit = 0,
         Dodged = 1, // 회피 무적 구간 안에서 맞음 → 정확한 회피
         Healed = 2, // v11: 회복(치유의 비). damage는 회복량(음수 아님), hpAfter가 새 체력
+        Parried = 3, // v29 ToR: 대검 패링(행동 13) 창 안에서 앞쪽 근접 공격을 막음. 피해 0, 공격자는 경직
     };
 
     // 클라이언트 애니메이션 상태. 판정에는 쓰지 않고 원격 플레이어 연출에만 쓴다.

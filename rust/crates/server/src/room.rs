@@ -1079,7 +1079,11 @@ impl Room {
         // v26 ToR 대검 행동(room/tor.rs)
         if kind == Some(AttackKind::TorSkill) {
             if self.options.tor_skills && self.mode == RoomMode::Match {
-                self.tor_attack(index, yaw, packet.charge, now_ms);
+                if packet.charge.is_finite() && (packet.charge + 1e-4).floor() == tor::PARRY_ACTION as f32 {
+                    self.tor_parry(index, yaw, packet.press_server_ms, now_ms); // v29 대검 패링
+                } else {
+                    self.tor_attack(index, yaw, packet.charge, now_ms);
+                }
             }
             return;
         }
@@ -1930,6 +1934,11 @@ impl Room {
             log!("방 {} 판정: 공격 {} → {} 엄폐로 빗나감", team_code, attack.attack_id, member.name);
             return;
         }
+        if self.options.tor_skills && self.tor_parries(index, attack, position) {
+            self.tor_parry_success(index, attack); // v29 대검 패링: 회피보다 먼저 본다(반격 기회를 준다)
+            return;
+        }
+        let member = &mut self.members[index];
 
         let dodge = member.dodges.iter().find(|d| in_iframe(&rules, d.server_ms, attack.hit_ms)).copied();
 
@@ -2708,6 +2717,67 @@ mod tests {
         tor(&mut room, 1, 0.0, 10, t + 3_700);
         room.update_combat(t + 6_000);
         assert!((member(&room, 2).hp - (2100.0 - 42.0 - 84.0)).abs() < 0.01, "격노 1타 84");
+    }
+
+    fn parry(room: &mut Room, id: u32, yaw: f32, now: u32) {
+        let index = room.find(id).unwrap();
+        room.tor_parry(index, yaw, now, now);
+    }
+
+    #[test]
+    fn tor_parry_blocks_front_melee_stuns_the_attacker_and_allows_a_counter() {
+        let (mut room, t) = tor_room();
+        place(&mut room, 2, 150.0, 0.0);
+        tor(&mut room, 1, 0.0, 10, t); // 1타: 명중 t + 350
+        parry(&mut room, 2, 180.0, t + 200); // 1 쪽을 보고 막기(창 t+200 ~ t+500)
+        room.update_combat(t + 1_000);
+        assert_eq!(member(&room, 2).hp, 2100.0, "패링하면 피해 없음");
+        assert!(status::active(member(&room, 1).stun_until_ms, t + 1_300), "공격자 1초 경직");
+        tor(&mut room, 2, 180.0, 10, t + 400); // 헛친 경우(t+1000까지 잠김)보다 일찍 반격할 수 있다
+        assert!(room.attacks.iter().any(|a| a.attacker_id == 2), "성공하면 바로 반격");
+    }
+
+    #[test]
+    fn tor_parry_fails_from_behind_late_or_against_arrows() {
+        // 뒤를 보고 막으면 맞는다
+        let (mut room, t) = tor_room();
+        place(&mut room, 2, 150.0, 0.0);
+        tor(&mut room, 1, 0.0, 10, t);
+        parry(&mut room, 2, 0.0, t + 200);
+        room.update_combat(t + 1_000);
+        assert_eq!(member(&room, 2).hp, 2100.0 - 70.0, "등 뒤 공격");
+        // 너무 일찍 막으면(창이 끝난 뒤 명중) 맞고, 헛친 0.8초 동안 공격하지 못한다
+        let (mut room, t) = tor_room();
+        place(&mut room, 2, 150.0, 0.0);
+        parry(&mut room, 2, 180.0, t);
+        tor(&mut room, 1, 0.0, 10, t + 100); // 명중 t + 450
+        room.update_combat(t + 1_000);
+        assert_eq!(member(&room, 2).hp, 2100.0 - 70.0, "창 0.3초 밖");
+        assert!(!status::active(member(&room, 1).stun_until_ms, t + 1_000));
+        tor(&mut room, 2, 180.0, 10, t + 500);
+        assert!(room.attacks.iter().all(|a| a.attacker_id != 2), "헛친 패링 뒤 잠김");
+        // 화살은 막지 못한다
+        let (mut room, t) = tor_room();
+        let archer = room.find(1).unwrap();
+        room.members[archer].tor = tor::TorState::with_hero(HERO_BOW);
+        place(&mut room, 1, 1000.0, 0.0);
+        place(&mut room, 2, 150.0, 0.0);
+        parry(&mut room, 2, 0.0, t); // 사수 쪽을 본다
+        room.tor_attack(archer, 180.0, 30.0, t + 10);
+        room.update_combat(t + 2_000);
+        assert_eq!(member(&room, 2).hp, 2100.0 - 70.0, "투사체는 패링 불가");
+    }
+
+    #[test]
+    fn tor_parry_is_greatsword_only() {
+        let (mut room, t) = tor_room();
+        let index = room.find(2).unwrap();
+        room.members[index].tor = tor::TorState::with_hero(HERO_BOW);
+        place(&mut room, 2, 150.0, 0.0);
+        tor(&mut room, 1, 0.0, 10, t);
+        parry(&mut room, 2, 180.0, t + 200);
+        room.update_combat(t + 1_000);
+        assert_eq!(member(&room, 2).hp, 2100.0 - 70.0);
     }
 
     fn put_sim(room: &mut Room, id: u32, x: f32, y: f32) {

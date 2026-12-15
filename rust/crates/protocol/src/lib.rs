@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(not(target_endian = "little"))]
 compile_error!("프로토콜은 리틀 엔디언 전용이다.");
 
-pub const VERSION: u16 = 28;
+pub const VERSION: u16 = 29;
 /// v21 정령 구체·거미줄 속도(cm/s). C++ `kMonsterBoltSpeed`와 같다
 pub const MONSTER_BOLT_SPEED: f32 = 1100.0;
 pub const MAX_PACKET_SIZE: u16 = 4096;
@@ -206,6 +206,8 @@ wire_enum! {
         Dodged = 1,
         /// 회복(치유의 비): damage = 회복량, hp_after = 새 체력
         Healed = 2,
+        /// v29 ToR: 대검 패링으로 막음(피해 0, 공격자 경직)
+        Parried = 3,
     }
 }
 
