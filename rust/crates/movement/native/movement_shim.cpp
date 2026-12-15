@@ -155,6 +155,22 @@ extern "C"
     }
 
     // v19: 이동 속도 배율(민첩)을 넣어 1틱 진행
+    // v28 ToR 대전: 뛰기(kInputSprint)·높은 점프
+    void asc_move_step_tor(proto::MoveSimState* state, const proto::InputCommand* input, const AscWorld* world, float speedScale) noexcept
+    {
+        move::State s = move::FromProto(*state);
+        move::Input in;
+        in.moveX = input->moveX;
+        in.moveY = input->moveY;
+        in.flags = input->flags;
+        in.dodgeX = input->dodgeX;
+        in.dodgeY = input->dodgeY;
+        in.speedScale = speedScale;
+        move::UseTorTuning(in);
+        move::Step(s, in, world->world);
+        *state = move::ToProto(s);
+    }
+
     void asc_move_step_scaled(proto::MoveSimState* state, const proto::InputCommand* input, const AscWorld* world, float speedScale) noexcept
     {
         move::State s = move::FromProto(*state);

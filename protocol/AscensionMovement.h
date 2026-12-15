@@ -49,6 +49,12 @@ namespace asc::move
 
     inline constexpr std::uint8_t kInputDodge = 1;
     inline constexpr std::uint8_t kInputJump = 2; // v20
+    inline constexpr std::uint8_t kInputSprint = 4; // v28 ToR: 뛰기(Shift)를 누르고 있음. Input::sprintSpeed가 0이면 무시
+
+    // v28 ToR 대전(12.14 데모 조작감과 같게): 뛰기 750cm/s, 점프 1.2m·0.8초(중력 1.6배). 다른 게임은 기본값 그대로
+    inline constexpr float kTorSprintSpeed = 750.f;
+    inline constexpr float kTorJumpSpeed = 620.f;
+    inline constexpr float kTorGravity = kGravity * 1.6f;
 
     struct Vec2
     {
@@ -85,7 +91,19 @@ namespace asc::move
         float dodgeX = 0.f, dodgeY = 0.f; // 회피 방향(flags에 kInputDodge일 때)
         // v19 이동 속도 배율(민첩, SpeedScaleFor). 패킷에는 없다: 서버와 클라이언트가 각자 같은 스탯으로 계산한다
         float speedScale = 1.f;
+        // v28 게임별 조정(패킷에는 없다: 서버와 클라이언트가 같은 방 설정으로 채운다). 기본값 = v20 그대로
+        float sprintSpeed = 0.f;     // 0 = 뛰기 없음
+        float jumpSpeed = kJumpSpeed;
+        float gravity = kGravity;
     };
+
+    // v28: ToR 대전 이동(뛰기·높은 점프)
+    inline void UseTorTuning(Input& in)
+    {
+        in.sprintSpeed = kTorSprintSpeed;
+        in.jumpSpeed = kTorJumpSpeed;
+        in.gravity = kTorGravity;
+    }
 
     // v19(기획 12.05 G13): 민첩 1당 이동 속도 +0.2%. 시작 민첩 5가 기준(1배)이고 최대 1.5배
     inline float SpeedScaleFor(int agility)
@@ -275,7 +293,7 @@ namespace asc::move
         bool onGround = s.vz <= 0.f && s.z - FloorHeight(world, s.x, s.y, s.z) <= 0.5f;
         if ((input.flags & kInputJump) && onGround && s.dodgeTick == 0)
         {
-            s.vz = kJumpSpeed;
+            s.vz = std::isfinite(input.jumpSpeed) ? std::clamp(input.jumpSpeed, 0.f, 1000.f) : kJumpSpeed;
             onGround = false;
         }
 
@@ -312,7 +330,8 @@ namespace asc::move
             if (length > 1e-3f)
             {
                 // 목표 속도로 가속(최대 kAcceleration)
-                const float run = kRunSpeed * (std::isfinite(input.speedScale) ? std::clamp(input.speedScale, 1.f, 1.5f) : 1.f);
+                const bool sprint = (input.flags & kInputSprint) && std::isfinite(input.sprintSpeed) && input.sprintSpeed > kRunSpeed;
+                const float run = (sprint ? std::min(input.sprintSpeed, 1200.f) : kRunSpeed) * (std::isfinite(input.speedScale) ? std::clamp(input.speedScale, 1.f, 1.5f) : 1.f);
                 const float dx = mx * run - s.vx, dy = my * run - s.vy;
                 const float dv = std::sqrt(dx * dx + dy * dy), maxDv = kAcceleration * kTick;
                 const float scale = dv > maxDv ? maxDv / dv : 1.f;
@@ -340,7 +359,7 @@ namespace asc::move
             s.vz = 0.f;
             return;
         }
-        s.vz -= kGravity * kTick;
+        s.vz -= (std::isfinite(input.gravity) ? std::clamp(input.gravity, 100.f, 5000.f) : kGravity) * kTick;
         s.z += s.vz * kTick;
         if (s.z <= floor)
         {

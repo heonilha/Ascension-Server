@@ -12,7 +12,7 @@
 use super::{buffer, ActiveAttack, Member, Room};
 use crate::log;
 use asc_game::skills::SkillDef;
-use asc_movement::{GROUND_Z, INPUT_DODGE, RADIUS};
+use asc_movement::{GROUND_Z, INPUT_DODGE, INPUT_JUMP, INPUT_SPRINT, RADIUS};
 use asc_protocol::*;
 
 /// 밀쳐낼 때 벽과 남길 거리(돌진과 같은 몸 반경)
@@ -62,8 +62,8 @@ fn later(a: u32, b: u32) -> u32 {
 pub(super) fn limit_input(member: &Member, command: &InputCommand, now_ms: u32) -> InputCommand {
     let mut out = *command;
     if member.downed.is_some() {
-        // 기절(v15): 기어가기(입력 30%), 회피 불가. 클라이언트도 S_DownedState를 받아 같은 제한으로 예측한다
-        out.flags &= !INPUT_DODGE;
+        // 기절(v15): 기어가기(입력 30%), 회피·점프·뛰기 불가. 클라이언트도 S_DownedState를 받아 같은 제한으로 예측한다
+        out.flags &= !(INPUT_DODGE | INPUT_JUMP | INPUT_SPRINT);
         let (x, y) = ({ out.move_x }, { out.move_y });
         let length = (x * x + y * y).sqrt();
         let cap = super::downed::DOWNED_MOVE;
@@ -76,7 +76,7 @@ pub(super) fn limit_input(member: &Member, command: &InputCommand, now_ms: u32) 
     if active(member.stun_until_ms, now_ms) || active(member.root_until_ms, now_ms) {
         out.move_x = 0.0;
         out.move_y = 0.0;
-        out.flags &= !INPUT_DODGE;
+        out.flags &= !(INPUT_DODGE | INPUT_JUMP | INPUT_SPRINT);
     } else if active(member.slow_until_ms, now_ms) {
         let (x, y) = ({ out.move_x }, { out.move_y });
         let length = (x * x + y * y).sqrt();

@@ -15,7 +15,7 @@
 
 namespace asc::proto
 {
-    inline constexpr std::uint16_t kVersion = 27;
+    inline constexpr std::uint16_t kVersion = 28;
     inline constexpr std::uint16_t kMaxPacketSize = 4096;
     inline constexpr std::size_t kNameLength = 32;     // UTF-8, 널 문자 포함
     inline constexpr std::uint8_t kMaxPracticePlayers = 3; // 연습 방 최대 인원
@@ -399,7 +399,7 @@ namespace asc::proto
     struct InputCommand
     {
         float moveX, moveY; // 월드 좌표 이동 방향(길이 1 이하)
-        std::uint8_t flags; // move::kInputDodge, kInputJump(v20)
+        std::uint8_t flags; // move::kInputDodge, kInputJump(v20), kInputSprint(v28 ToR)
         float dodgeX, dodgeY;
     };
 

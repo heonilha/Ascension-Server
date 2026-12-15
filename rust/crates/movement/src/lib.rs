@@ -29,6 +29,8 @@ pub const DODGE_COOLDOWN_TICKS: i32 = DODGE_TICKS - 2;
 pub const INPUT_DODGE: u8 = 1;
 /// v20 고지대: `InputCommand::flags`의 점프 비트(땅에서만)
 pub const INPUT_JUMP: u8 = 2;
+/// v28 ToR: 뛰기 비트(`step_tor`에서만 뜻이 있다)
+pub const INPUT_SPRINT: u8 = 4;
 /// v20: 걸어서 오르내리는 한 칸 높이(cm). 경사로는 이 높이 이하 계단으로 만든다
 pub const STEP_UP: f32 = 45.0;
 /// v20: 중력(cm/s²)·점프 속도(cm/s), UE 기본값
@@ -91,6 +93,7 @@ mod ffi {
         pub fn asc_move_step(state: *mut MoveSimState, input: *const InputCommand, world: *const AscWorld);
         pub fn asc_move_step_scaled(state: *mut MoveSimState, input: *const InputCommand, world: *const AscWorld, speed_scale: f32);
         pub fn asc_move_speed_scale(agility: i32) -> f32;
+        pub fn asc_move_step_tor(state: *mut MoveSimState, input: *const InputCommand, world: *const AscWorld, speed_scale: f32);
         #[cfg(test)]
         pub fn asc_move_constants(out: *mut Constants);
     }
@@ -228,6 +231,12 @@ pub fn step(state: &mut MoveSimState, input: &InputCommand, world: &World) {
 pub fn step_scaled(state: &mut MoveSimState, input: &InputCommand, world: &World, speed_scale: f32) {
     // SAFETY: step과 같다.
     unsafe { ffi::asc_move_step_scaled(state, input, world.raw.as_ptr(), speed_scale) }
+}
+
+/// v28 ToR 대전: `step_scaled`에 뛰기(`INPUT_SPRINT`, 750cm/s)와 높은 점프(1.2m, 중력 1.6배)를 더한 1틱. 계산은 C++ 원본(`move::UseTorTuning`)
+pub fn step_tor(state: &mut MoveSimState, input: &InputCommand, world: &World, speed_scale: f32) {
+    // SAFETY: step과 같다.
+    unsafe { ffi::asc_move_step_tor(state, input, world.raw.as_ptr(), speed_scale) }
 }
 
 /// v19: 민첩 1당 이동 속도 +0.2%(민첩 5가 1배, 최대 1.5배). 계산은 C++ 원본(`move::SpeedScaleFor`)이 한다
@@ -434,6 +443,35 @@ obstacle Far 1 0.0 300.0 4 -90000.0 -90100.0 -89900.0 -90100.0 -89900.0 -89900.0
         assert!((85.0..95.0).contains(&apex), "apex {apex}");
         walk(&mut state, &world, 0.0, 0, 60);
         assert_eq!(({ state.z }, { state.vz }), (0.0, 0.0));
+    }
+
+    #[test]
+    fn tor_jump_is_higher_and_sprint_is_faster() {
+        // v28 ToR: 점프 약 1.2m·0.8초, 뛰기 750cm/s. 뛰기 비트는 step_scaled(다른 게임)에서 아무 일도 하지 않는다
+        let world = World::empty();
+        let mut state = standing(0.0, 0.0);
+        let jump = InputCommand { move_x: 0.0, move_y: 0.0, flags: INPUT_JUMP, dodge_x: 0.0, dodge_y: 0.0 };
+        let (mut apex, mut air) = (0f32, 0);
+        for _ in 0..120 {
+            step_tor(&mut state, &jump, &world, 1.0);
+            apex = apex.max(state.z);
+            if { state.z } > 0.0 {
+                air += 1;
+            } else if air > 0 {
+                break;
+            }
+        }
+        assert!((115.0..130.0).contains(&apex), "apex {apex}");
+        assert!((44..52).contains(&air), "air ticks {air}");
+
+        let sprint = InputCommand { move_x: 1.0, move_y: 0.0, flags: INPUT_SPRINT, dodge_x: 0.0, dodge_y: 0.0 };
+        let (mut tor, mut other) = (standing(0.0, 0.0), standing(0.0, 0.0));
+        for _ in 0..120 {
+            step_tor(&mut tor, &sprint, &world, 1.0);
+            step_scaled(&mut other, &sprint, &world, 1.0);
+        }
+        assert!(({ tor.vx } - 750.0).abs() < 1.0, "tor vx {}", { tor.vx });
+        assert!(({ other.vx } - RUN_SPEED).abs() < 1.0, "other vx {}", { other.vx });
     }
 
     #[test]
