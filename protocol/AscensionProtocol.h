@@ -15,7 +15,7 @@
 
 namespace asc::proto
 {
-    inline constexpr std::uint16_t kVersion = 26;
+    inline constexpr std::uint16_t kVersion = 27;
     inline constexpr std::uint16_t kMaxPacketSize = 4096;
     inline constexpr std::size_t kNameLength = 32;     // UTF-8, 널 문자 포함
     inline constexpr std::uint8_t kMaxPracticePlayers = 3; // 연습 방 최대 인원
@@ -154,6 +154,23 @@ namespace asc::proto
         Combo1 = 10,   // 기본 1타 100%
         Combo2 = 11,   // 기본 2타 100%
         Combo3 = 12,   // 기본 3타 150%
+        // v27 활 사수(Hero::Bow). C_Attack.charge = 번호 + 보조값 × 0.99(보조값 0~1: 조준 거리 ÷ 사거리, 강궁은 충전량)
+        BowRapid = 20,    // 속사: 35m 직선 첫 적 70% × 3발(0.11초 간격)
+        BowRetreat = 21,  // 후퇴 사격: 뒤로 6m(서버가 옮김) + 35m 직선 첫 적 100% × 3발
+        BowScout = 22,    // 정찰 화살: 조준 지점(최대 50m) 반경 12m 150%, 맞은 적 4초 드러남
+        BowGiant = 23,    // 거대 화살: 1초 준비, 앞 40m × 폭 2.9m 관통 700%, 3m 밀침
+        BowCharged = 24,  // 강궁 사격: 충전량 0~1 → 130~250%, 사거리 35~45m 직선 첫 적
+        BowPush = 25,     // 밀쳐내기 사격: 앞 4m 부채꼴 100% + 3m 밀침, 자신 보호막 최대 HP 12%(3초)
+        BowPierce = 26,   // 꿰뚫기: 0.5초 준비, 30m 직선 첫 적 300%, 4초 받는 피해 +15%
+        BowFrost = 27,    // 서리 폭풍: 조준 지점(최대 25m) 반경 6m 130% × 4회(1초 간격), 둔화 30%
+        BowShot = 30,     // 기본 사격: 35m 직선 첫 적 100%(0.65초 당긴 뒤 놓을 때 보낸다)
+    };
+
+    // v27 영웅(C_EnterRoom.hero, PlayerInfo.hero). 판 중 바꿀 수 없다(원고 9장 입장 화면)
+    enum class Hero : std::uint8_t
+    {
+        Greatsword = 0, // 대검 공격수(Greystone)
+        Bow = 1,        // 활 사수(Sparrow)
     };
     inline constexpr float kTorMaxHp = 2100.f;  // v26 ToR 최대 체력(데모 HpMax)
     inline constexpr float kTorAttack = 70.f;   // v26 ToR 공격력(데모 30 + 4 × (레벨 11 - 1))
@@ -297,6 +314,7 @@ namespace asc::proto
         Vec3 position;
         float yaw;
         std::uint8_t team; // 매치 팀 번호 1~4. 연습 방은 0
+        Hero hero;         // v27
     };
 
     struct MoveEntry
@@ -342,6 +360,7 @@ namespace asc::proto
         std::uint32_t teamCode;
         RoomMode mode;
         std::uint8_t team; // 매치: 1~4. 연습 방은 무시
+        Hero hero;         // v27 영웅(ToR). 그 밖의 모드는 무시
     };
 
     // 뒤에 PlayerInfo[count]가 붙는다: 이미 방에 있던 다른 플레이어들.
@@ -811,14 +830,14 @@ namespace asc::proto
     // 두 컴파일러의 배치가 같은지 컴파일 시간에 확인한다.
     static_assert(sizeof(PacketHeader) == 4);
     static_assert(sizeof(Vec3) == 12);
-    static_assert(sizeof(PlayerInfo) == 53);
+    static_assert(sizeof(PlayerInfo) == 54);
     static_assert(sizeof(MoveEntry) == 33);
     static_assert(sizeof(C_Login) == 38);
     static_assert(sizeof(S_Login) == 11);
     static_assert(sizeof(ModeRules) == 8);
-    static_assert(sizeof(C_EnterRoom) == 10);
+    static_assert(sizeof(C_EnterRoom) == 11);
     static_assert(sizeof(S_EnterRoom) == 42);
-    static_assert(sizeof(S_PlayerJoined) == 57);
+    static_assert(sizeof(S_PlayerJoined) == 58);
     static_assert(sizeof(S_PlayerLeft) == 8);
     static_assert(sizeof(InputCommand) == 17);
     static_assert(sizeof(C_Input) == 14);

@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(not(target_endian = "little"))]
 compile_error!("프로토콜은 리틀 엔디언 전용이다.");
 
-pub const VERSION: u16 = 26;
+pub const VERSION: u16 = 27;
 /// v21 정령 구체·거미줄 속도(cm/s). C++ `kMonsterBoltSpeed`와 같다
 pub const MONSTER_BOLT_SPEED: f32 = 1100.0;
 pub const MAX_PACKET_SIZE: u16 = 4096;
@@ -195,6 +195,9 @@ wire_enum! {
 pub const TOR_MAX_HP: f32 = 2100.0;
 /// v26 ToR 공격력(데모 30 + 4 × (레벨 11 - 1))
 pub const TOR_ATTACK: f32 = 70.0;
+/// v27 영웅(`CEnterRoom.hero`, `PlayerInfo.hero`): 0 대검 공격수, 1 활 사수
+pub const HERO_GREATSWORD: u8 = 0;
+pub const HERO_BOW: u8 = 1;
 
 wire_enum! {
     HitResult: u8 {
@@ -428,13 +431,15 @@ wire_struct! {
 }
 
 wire_struct! {
-    PlayerInfo [53] {
+    PlayerInfo [54] {
         player_id: u32,
         name: [u8; NAME_LENGTH],
         position: Vec3,
         yaw: f32,
         /// 매치 팀 번호 1~4. 연습 방은 0
         team: u8,
+        /// v27 `Hero` 값
+        hero: u8,
     }
 }
 
@@ -532,12 +537,14 @@ packet! {
 packet! {
     /// 같은 모드·teamCode를 보낸 플레이어끼리 같은 방에 들어간다. 매치에서 teamCode는 "판 번호"이고,
     /// 소속 팀은 `team`(1~4)으로 고른다. 같은 팀끼리는 서로 공격이 맞지 않는다.
-    CEnterRoom [10] {
+    CEnterRoom [11] {
         team_code: u32,
         /// `RoomMode` 값
         mode: u8,
         /// 매치: 1~4. 연습 방은 무시
         team: u8,
+        /// v27 `Hero` 값(ToR). 그 밖의 모드는 무시
+        hero: u8,
     }
 }
 
@@ -561,7 +568,7 @@ packet! {
 }
 
 packet! {
-    SPlayerJoined [57] { player: PlayerInfo }
+    SPlayerJoined [58] { player: PlayerInfo }
 }
 
 packet! {

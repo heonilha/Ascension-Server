@@ -154,6 +154,8 @@ pub enum RoomCommand {
         session: SessionHandle,
         name: String,
         team: u8,
+        /// v27 영웅(ToR)
+        hero: u8,
     },
     Leave {
         player_id: u32,
@@ -577,6 +579,7 @@ fn to_info(member: &Member) -> PlayerInfo {
     info.position = member.position;
     info.yaw = member.yaw;
     info.team = member.team;
+    info.hero = member.tor.hero;
     info
 }
 
@@ -696,7 +699,7 @@ impl Room {
 
     fn handle(&mut self, command: RoomCommand) {
         match command {
-            RoomCommand::Enter { session, name, team } => self.enter(session, name, team),
+            RoomCommand::Enter { session, name, team, hero } => self.enter_as(session, name, team, hero),
             RoomCommand::Leave { player_id } => self.leave(player_id),
             RoomCommand::Input { player_id, packet, commands } => self.input(player_id, &packet, &commands),
             RoomCommand::Dodge { player_id, packet } => self.dodge(player_id, &packet),
@@ -733,7 +736,13 @@ impl Room {
         }
     }
 
+    #[cfg(test)]
     fn enter(&mut self, session: SessionHandle, name: String, team: u8) {
+        self.enter_as(session, name, team, HERO_GREATSWORD);
+    }
+
+    /// v27: 영웅을 정해 들어온다(ToR 모드가 아니면 대검으로 센다)
+    fn enter_as(&mut self, session: SessionHandle, name: String, team: u8, hero: u8) {
         if self.find(session.id()).is_some() {
             return;
         }
@@ -814,7 +823,7 @@ impl Room {
             downed: None,
             meditation: None,
             last_hurt_ms: 0,
-            tor: tor::TorState::default(),
+            tor: tor::TorState::with_hero(if self.options.tor_skills && hero == HERO_BOW { HERO_BOW } else { HERO_GREATSWORD }),
         };
 
         self.goblin.dirty = true; // 황금 고블린 상태를 새로 온 사람에게도
@@ -1973,6 +1982,9 @@ impl Room {
             }
             if !zero && !was_downed {
                 self.apply_effects(index, attack, attack.hit_ms); // 경직·속박·둔화·밀쳐내기
+            }
+            if let Some(action) = attack.tor_action {
+                self.tor_on_hit(index, action, attack.hit_ms); // v27 활: 정찰 화살 드러남·꿰뚫기 받는 피해 증가
             }
         }
         let (cause, killer) = match attack.kind {

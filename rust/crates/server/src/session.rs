@@ -342,7 +342,7 @@ impl Session {
             Err(result) => return reject(result),
         };
         // 성공 응답(S_EnterRoom)은 방 태스크에서 보낸다
-        if !room.send(RoomCommand::Enter { session: self.handle.clone(), name: self.name.clone(), team }).await {
+        if !room.send(RoomCommand::Enter { session: self.handle.clone(), name: self.name.clone(), team, hero: packet.hero }).await {
             self.handle.close(); // 방 태스크가 막 끝났다
         }
         self.room = Some((room, mode, team_code, team));

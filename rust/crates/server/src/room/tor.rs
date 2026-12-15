@@ -8,6 +8,8 @@
 //! - 경직은 서버 상태이상(Stun)으로 건다. 준비 중인 행동은 경직되면 끊긴다(skill_tag).
 //! - 도약 강타는 서버가 착지 지점으로 시전자를 옮긴다(S_Teleport SkillDash). 벽이 있으면 벽 앞에서 멈춘다.
 //! - 룬(힘·민첩·지능)·파괴 일격·레벨 성장은 아직 서버에 없다(클라이언트 표시만).
+//! - v27 활 사수(`HERO_BOW`): 행동 20~27(기술 8개)·30(기본 사격). `charge` = 번호 + 보조값 × 0.99(조준 거리 비율·충전량).
+//!   수치는 ToR_Mood TorArcher.cpp(김민성 12.12~12.15)와 같다. 화살은 52m/s 직선(첫 적), 정찰 화살은 포물선 비행 시간.
 
 use super::status::{self, Effects};
 use super::{ActiveAttack, Room, BODY_RADIUS, GROUND_Z};
@@ -45,7 +47,22 @@ enum Shape {
     Point { range: f32, fallback: f32, radius: f32 },
     /// 판정 없음(격노·버티기 시작)
     SelfOnly,
+    /// v27 조준 지점 원(보조값 × 최대 사거리, 바라보는 쪽). `lob` 속도가 0이 아니면 포물선 비행 시간 뒤 명중
+    Aimed { max_range: f32, radius: f32, lob: f32 },
 }
+
+/// 화살 속도(cm/s, 클라이언트 FireBowArrow 5200)
+const ARROW_SPEED: f32 = 5_200.0;
+/// 꿰뚫기: 받는 피해 +15% 4초
+const PIERCE_TAKEN: f32 = 1.15;
+const PIERCE_MS: u32 = 4_000;
+/// 정찰 화살: 맞은 적 4초 드러남
+const SCOUT_REVEAL_MS: u32 = 4_000;
+/// 후퇴 사격: 뒤로 6m(데모 LaunchCharacter 950cm/s 뒤로 약 0.6초)
+const RETREAT_DISTANCE: f32 = 600.0;
+/// 밀쳐내기 사격 보호막: 최대 HP 12%, 3초
+const PUSH_SHIELD: f32 = 0.12;
+const PUSH_SHIELD_MS: u32 = 3_000;
 
 #[derive(Clone, Copy, Debug)]
 struct Def {
@@ -93,6 +110,26 @@ fn table(action: u8) -> Option<Def> {
         6 => def(Shape::FirstInLine { length: 1_500.0, half_width: 130.0, speed: 2_200.0 }, 2.2, 300, 6_000, 500, 0),
         // 심판의 검: 55초. 15m 안 지점, 1.5초 예고, 반경 5m 700%, 경직 0.5초
         7 => def(Shape::Point { range: 1_500.0, fallback: 800.0, radius: 500.0 }, 7.0, 1_500, 55_000, 1_000, 500),
+
+        // ---- v27 활 사수(TorArcher.cpp BowSkills). 화살 판정 반폭 55cm(거대 화살 145cm) ----
+        // 속사: Q, 3초. 35m 70% × 3발(0.11초 간격)
+        20 => Def { hits: 3, interval_ms: 110, ..def(Shape::FirstInLine { length: 3_500.0, half_width: 55.0, speed: ARROW_SPEED }, 0.7, 30, 3_000, 440, 0) },
+        // 후퇴 사격: E, 12초. 뒤로 6m + 35m 100% × 3발
+        21 => Def { hits: 3, interval_ms: 110, ..def(Shape::FirstInLine { length: 3_500.0, half_width: 55.0, speed: ARROW_SPEED }, 1.0, 30, 12_000, 440, 0) },
+        // 정찰 화살: F, 12초. 최대 50m 지점 반경 12m 150%, 4초 드러남
+        22 => def(Shape::Aimed { max_range: 5_000.0, radius: 1_200.0, lob: 2_700.0 }, 1.5, 30, 12_000, 350, 0),
+        // 거대 화살: R, 45초. 1초 준비, 40m 관통 700%, 3m 밀침
+        23 => Def { knockback: 300.0, ..def(Shape::Line { length: 4_000.0, half_width: 145.0 }, 7.0, 1_000, 45_000, 1_180, 0) },
+        // 강궁 사격: 5초. 충전량에 따라 130~250%, 35~45m(아래 tor_attack에서 보조값으로 바꾼다)
+        24 => def(Shape::FirstInLine { length: 3_500.0, half_width: 55.0, speed: ARROW_SPEED }, 1.3, 30, 5_000, 300, 0),
+        // 밀쳐내기 사격: 14초. 앞 4m 부채꼴(데모 InArc MinDot 0.5 = 60°) 100% + 3m 밀침, 보호막
+        25 => Def { knockback: 300.0, ..def(Shape::Cone { range: 400.0, half_angle: 60.0 }, 1.0, 50, 14_000, 300, 0) },
+        // 꿰뚫기: 10초. 0.5초 준비, 30m 첫 적 300%, 받는 피해 +15% 4초
+        26 => def(Shape::FirstInLine { length: 3_000.0, half_width: 55.0, speed: ARROW_SPEED }, 3.0, 500, 10_000, 680, 0),
+        // 서리 폭풍: 55초. 최대 25m 지점 반경 6m 130% × 4회(1초 간격), 둔화 30%
+        27 => Def { hits: 4, interval_ms: 1_000, ..def(Shape::Aimed { max_range: 2_500.0, radius: 600.0, lob: 0.0 }, 1.3, 100, 55_000, 400, 0) },
+        // 기본 사격: 0.65초 당겨 놓으면 35m 첫 적 100%. 당기는 시간만큼 연사를 막는다
+        30 => def(Shape::FirstInLine { length: 3_500.0, half_width: 55.0, speed: ARROW_SPEED }, 1.0, 0, 0, 600, 0),
         _ => return None,
     })
 }
@@ -107,17 +144,31 @@ pub(super) struct TorState {
     has_combo: bool,
     rage_until_ms: u32,
     brace_until_ms: u32,
-    /// 도약 착지(서버가 옮긴다): 시각, 자리, 시전한 시각(그 뒤 경직되면 취소)
+    /// 도약 착지(서버가 옮긴다): 시각, 자리, 시전한 시각(그 뒤 경직되면 취소). 후퇴 사격도 같이 쓴다
     leap: Option<(u32, f32, f32, u32)>,
+    /// v27 영웅(`HERO_GREATSWORD`·`HERO_BOW`). 입장할 때 정하고 판 중 바뀌지 않는다
+    pub(super) hero: u8,
+    /// 꿰뚫기에 맞아 받는 피해 +15%인 시각까지
+    vulnerable_until_ms: u32,
+}
+
+/// 행동이 이 영웅의 것인가(대검 0~7·10~12, 활 20~27·30)
+fn hero_owns(hero: u8, action: u8) -> bool {
+    if hero == HERO_BOW { matches!(action, 20..=27 | 30) } else { matches!(action, 0..=7 | 10..=12) }
 }
 
 impl TorState {
+    pub(super) fn with_hero(hero: u8) -> TorState {
+        TorState { hero, ..TorState::default() }
+    }
+
     /// 새 삶: 버프·준비 중인 도약을 지운다(재사용 시각은 유지)
     pub(super) fn reset_life(&mut self) {
         self.rage_until_ms = 0;
         self.brace_until_ms = 0;
         self.leap = None;
         self.busy_until_ms = 0;
+        self.vulnerable_until_ms = 0;
         self.has_combo = false;
     }
 }
@@ -138,6 +189,9 @@ impl Room {
         if status::active(tor.brace_until_ms, now_ms) {
             scale *= BRACE_TAKEN;
         }
+        if status::active(tor.vulnerable_until_ms, now_ms) {
+            scale *= PIERCE_TAKEN;
+        }
         scale
     }
 
@@ -146,15 +200,26 @@ impl Room {
         if !raw_action.is_finite() || !(0.0..=255.0).contains(&raw_action) {
             return;
         }
-        let action = raw_action.round() as u8;
-        let Some(d) = table(action) else { return };
+        // 정수 부분 = 행동 번호, 소수 부분 ÷ 0.99 = 보조값(조준 거리 비율·충전량). v26 대검은 정수만 보낸다
+        let action = (raw_action + 1e-4).floor() as u8;
+        let aux = ((raw_action - action as f32) / 0.99).clamp(0.0, 1.0);
+        let Some(mut d) = table(action) else { return };
         let member = &mut self.members[index];
         let name = member.name.clone();
+        if !hero_owns(member.tor.hero, action) {
+            log!("방 {} ToR 거부: {} 영웅 {}에 없는 행동 {}", self.team_code, name, member.tor.hero, action);
+            return;
+        }
+        if action == 24 {
+            // 강궁: 충전량 0~1 → 130~250%, 35~45m
+            d.multiplier = 1.3 + 1.2 * aux;
+            d.shape = Shape::FirstInLine { length: 3_500.0 + 1_000.0 * aux, half_width: 55.0, speed: ARROW_SPEED };
+        }
         let raging = status::active(member.tor.rage_until_ms, now_ms);
         if status::active(member.tor.busy_until_ms, now_ms) {
             return; // 앞 행동 중(클라이언트도 같은 잠금으로 막는다. 지연 차이로 겹친 입력은 버린다)
         }
-        let combo = action >= 10;
+        let combo = (10..=12).contains(&action);
         if combo {
             // 기본 3타는 순서대로만(1타 → 2타 → 3타), 끊기면 1타부터
             let step = action - 10;
@@ -168,12 +233,14 @@ impl Room {
             member.tor.last_combo_ms = now_ms;
             member.tor.has_combo = true;
         } else {
-            let slot = action as usize;
-            if status::active(member.tor.cooldowns[slot], now_ms) {
+            let slot = (action % 10) as usize; // 대검 0~7, 활 20~27 → 0~7(한 사람은 영웅 하나), 활 기본 사격 30 → 0이지만 재사용 0
+            if d.cooldown_ms > 0 && status::active(member.tor.cooldowns[slot], now_ms) {
                 log!("방 {} ToR 거부: {} 행동 {} 재사용 대기", self.team_code, name, action);
                 return;
             }
-            member.tor.cooldowns[slot] = now_ms + d.cooldown_ms;
+            if d.cooldown_ms > 0 {
+                member.tor.cooldowns[slot] = now_ms + d.cooldown_ms;
+            }
             member.tor.has_combo = false;
         }
         let speed = if raging { RAGE_SPEED } else { 1.0 };
@@ -259,6 +326,19 @@ impl Room {
                     None => attack.only_target_id = u32::MAX,
                 }
             }
+            Shape::Aimed { max_range, radius, lob } => {
+                // 조준 지점: 바라보는 쪽 보조값 × 사거리(벽 앞에서 멈춘다). 포물선이면 날아가는 시간 뒤(데모 거리 ÷ 27m/s, 0.45~1.85초)
+                let want = (aux * max_range).clamp(100.0, max_range);
+                let (tx, ty) = self.tor_clear_path(origin.x, origin.y, origin.x + cos * want, origin.y + sin * want);
+                attack.center = Vec3 { x: tx, y: ty, z: origin.z };
+                attack.origin = attack.center;
+                attack.radius = radius;
+                attack.ranged = true;
+                if lob > 0.0 {
+                    let flight = ((tx - origin.x).hypot(ty - origin.y) / lob).clamp(0.45, 1.85);
+                    attack.hit_ms = attack.hit_ms + (flight * 1000.0) as u32;
+                }
+            }
             Shape::Point { range, fallback, radius } => {
                 let at = match self.tor_nearest_enemy(index, range, None) {
                     Some(id) => self.members[self.find(id).unwrap()].position,
@@ -270,16 +350,46 @@ impl Room {
                 attack.ranged = true;
             }
         }
+        if action == 21 {
+            // 후퇴 사격: 조준 반대쪽으로 6m(벽 앞에서 멈춤), 0.15초 뒤 서버가 옮긴다
+            let (bx, by) = self.tor_clear_path(origin.x, origin.y, origin.x - cos * RETREAT_DISTANCE, origin.y - sin * RETREAT_DISTANCE);
+            self.members[index].tor.leap = Some((now_ms + 150, bx, by, now_ms));
+        }
+        if action == 25 {
+            // 밀쳐내기 사격: 자신 보호막(판정 쪽 member.shield_hp가 먼저 받는다)
+            let max_hp = self.tor_max_hp();
+            let me = &mut self.members[index];
+            me.shield_hp = max_hp * PUSH_SHIELD;
+            me.shield_until_ms = now_ms + PUSH_SHIELD_MS;
+        }
+        if action == 27 {
+            attack.effects.slow = 0.7; // 둔화 30%(이동 입력 상한 70%), 다음 판정까지
+            attack.effects.slow_ms = 1_100;
+        }
         log!("방 {} ToR: {} 행동 {} (피해 {:.0}, 명중 {}ms 뒤)", self.team_code, name, action, damage, attack.hit_ms.wrapping_sub(now_ms));
         let hits = d.hits.max(1);
         for hit in 0..hits {
             let mut a = attack.clone();
             a.hit_ms = attack.hit_ms + hit * d.interval_ms;
+            if hit > 0 && matches!(d.shape, Shape::FirstInLine { .. }) {
+                // 여러 발 화살(속사·후퇴 사격): 그때 직선 위 첫 적을 다시 고른다(후퇴 중 위치는 시작 위치 기준 근사)
+                a.only_target_id = attack.only_target_id;
+            }
             if hit > 0 && matches!(d.shape, Shape::Around { .. }) {
                 a.center = self.members[index].position; // 회전베기는 제자리(첫 위치 기준)
                 a.origin = a.center;
             }
             self.start_attack(a, now_ms, true);
+        }
+    }
+
+    /// v27 활 사수 기술이 맞았을 때 붙는 효과(정찰 화살 드러남, 꿰뚫기 받는 피해 증가)
+    pub(super) fn tor_on_hit(&mut self, index: usize, action: u8, hit_ms: u32) {
+        let member = &mut self.members[index];
+        match action {
+            22 => member.revealed_until_ms = member.revealed_until_ms.max(hit_ms + SCOUT_REVEAL_MS),
+            26 => member.tor.vulnerable_until_ms = hit_ms + PIERCE_MS,
+            _ => {}
         }
     }
 
@@ -391,5 +501,19 @@ mod tests {
         assert_eq!(table(4).unwrap().hits, 3);
         assert!(table(8).is_none() && table(13).is_none());
         assert_eq!(ATTACK, 70.0);
+    }
+
+    #[test]
+    fn bow_table_follows_the_demo() {
+        // TorArcher.cpp BowSkills: 속사 70%×3, 후퇴 100%×3, 정찰 150%, 거대 700%, 강궁 130%~, 밀쳐내기 100%, 꿰뚫기 300%, 서리 130%×4
+        let mult = |a| table(a).unwrap().multiplier;
+        assert_eq!([mult(20), mult(21), mult(22), mult(23), mult(24), mult(25), mult(26), mult(27), mult(30)], [0.7, 1.0, 1.5, 7.0, 1.3, 1.0, 3.0, 1.3, 1.0]);
+        let cd = |a| table(a).unwrap().cooldown_ms;
+        assert_eq!([cd(20), cd(21), cd(22), cd(23), cd(24), cd(25), cd(26), cd(27), cd(30)], [3_000, 12_000, 12_000, 45_000, 5_000, 14_000, 10_000, 55_000, 0]);
+        assert_eq!((table(20).unwrap().hits, table(27).unwrap().hits), (3, 4));
+        assert!(table(28).is_none() && table(31).is_none());
+        // 영웅마다 자기 행동만
+        assert!(hero_owns(HERO_BOW, 30) && hero_owns(HERO_BOW, 23) && !hero_owns(HERO_BOW, 3) && !hero_owns(HERO_BOW, 10));
+        assert!(hero_owns(HERO_GREATSWORD, 12) && !hero_owns(HERO_GREATSWORD, 20) && !hero_owns(HERO_GREATSWORD, 30));
     }
 }
