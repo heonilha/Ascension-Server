@@ -1321,9 +1321,19 @@ fn update_monster(terrain: Terrain, monster: &mut Monster, now_ms: u32, dt: f32,
     // 캠프 몬스터: 제자리로 돌아가는 중이거나, 쫓을 대상이 없거나 너무 멀리 왔으면 돌아간다.
     if let Some((home_x, home_y)) = monster.home {
         if !monster.returning && monster.phase != MonsterState::Dash {
+            // ToR 원거리 졸개: 맞기 전에도 15m 안에 보이는 플레이어가 오면 그 사람을 쫓는다(원고 9-2)
+            if monster.kind == family::TOR_RANGED && monster.aggro.is_none() {
+                monster.aggro = players
+                    .iter()
+                    .filter(|p| p.alive && p.zone == monster.zone && distance(p.x, p.y, monster.x, monster.y) <= family::TOR_REACT)
+                    .filter(|p| terrain.line_of_sight(monster.x, monster.y, p.x, p.y))
+                    .min_by(|a, b| distance(a.x, a.y, monster.x, monster.y).total_cmp(&distance(b.x, b.y, monster.x, monster.y)))
+                    .map(|p| p.id);
+            }
             let target = monster.aggro.and_then(|id| players.iter().find(|p| p.id == id && p.alive && p.zone == monster.zone));
+            let (lose, leash) = if monster.kind == family::TOR_RANGED { (family::TOR_LOSE_DISTANCE, family::TOR_LEASH) } else { (t::CAMP_LOSE_DISTANCE, t::CAMP_LEASH) };
             let lost = match target {
-                Some(p) => distance(p.x, p.y, monster.x, monster.y) > t::CAMP_LOSE_DISTANCE || distance(monster.x, monster.y, home_x, home_y) > t::CAMP_LEASH,
+                Some(p) => distance(p.x, p.y, monster.x, monster.y) > lose || distance(monster.x, monster.y, home_x, home_y) > leash,
                 None => true,
             };
             if lost {

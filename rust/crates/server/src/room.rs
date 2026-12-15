@@ -146,6 +146,9 @@ pub struct RoomOptions {
     pub tor_skills: bool,
     /// 플레이어끼리 겹치지 않게 밀어낸다(`--player-collision 1`, room/bodies.rs)
     pub player_collision: bool,
+    /// ToR 원거리 졸개 캠프 수(`--tor-ranged N`, room/tor.rs `tor_camps`). 0이면 ToR 매치에 몬스터가 없다.
+    /// `match_monsters`가 꺼져 있어도 이 캠프만 둔다(맵 캠프·증원은 쓰지 않는다)
+    pub tor_ranged: u8,
 }
 
 pub enum RoomCommand {
@@ -644,13 +647,18 @@ impl Room {
     async fn run(mut self, mut commands: mpsc::Receiver<RoomCommand>) {
         let now_ms = server_time_ms();
         self.next_slam_ms = now_ms.wrapping_add(self.options.practice_slam_interval_ms);
+        let tor_ranged = self.mode == RoomMode::Match && self.options.tor_ranged > 0;
         let monsters = match self.mode {
             RoomMode::Practice => self.options.practice_monsters,
-            RoomMode::Match => self.options.match_monsters,
+            RoomMode::Match => self.options.match_monsters || tor_ranged,
         };
         if monsters {
             let mut field = MonsterField::new(self.options.map.clone(), self.team_code.wrapping_mul(2654435761) ^ now_ms, now_ms);
-            if self.mode == RoomMode::Match {
+            if tor_ranged {
+                // ToR 대전장: 맵 캠프 대신 원거리 졸개 캠프만
+                field.set_spawning(false);
+                field.set_camps(&tor::tor_camps(self.options.tor_ranged), now_ms);
+            } else if self.mode == RoomMode::Match {
                 // 매치 필드: 증원 대신 캠프. 캠프 몬스터는 공격받기 전에는 쫓지 않는다
                 field.set_spawning(false);
                 field.set_camps(&self.layout.camps, now_ms);
@@ -1428,7 +1436,12 @@ impl Room {
         self.revive_everyone_at_bases(now_ms);
         self.reset_progress(); // 시작 전에 모은 경험치는 이어지지 않는다
         if let Some(monsters) = &mut self.monsters {
-            monsters.set_camps(&self.layout.camps, now_ms); // 새 판: 캠프를 모두 새로 채운다
+            // 새 판: 캠프를 모두 새로 채운다
+            if self.options.tor_ranged > 0 {
+                monsters.set_camps(&tor::tor_camps(self.options.tor_ranged), now_ms);
+            } else {
+                monsters.set_camps(&self.layout.camps, now_ms);
+            }
         }
     }
 
@@ -2778,6 +2791,55 @@ mod tests {
         parry(&mut room, 2, 180.0, t + 200);
         room.update_combat(t + 1_000);
         assert_eq!(member(&room, 2).hp, 2100.0 - 70.0);
+    }
+
+    /// ToR 방에 원거리 졸개 캠프 하나(at)
+    fn tor_room_with_ranged(x: f32, y: f32) -> (Room, u32, u16) {
+        let (mut room, t) = tor_room();
+        let mut field = MonsterField::new(None, 1, t);
+        field.set_spawning(false);
+        field.set_camps(&[asc_game::field::CampSpot { x, y, radius: 1.0, kinds: vec![family::TOR_RANGED] }], t);
+        let id = field.monsters()[0].id;
+        room.monsters = Some(field);
+        (room, t, id)
+    }
+
+    fn step_monsters(room: &mut Room, from: u32, ms: u32) {
+        for k in 1..=ms / 50 {
+            room.update_monsters(from + k * 50, 0.05);
+            room.update_combat(from + k * 50);
+        }
+    }
+
+    #[test]
+    fn tor_greatsword_and_arrows_hit_ranged_minions() {
+        let (mut room, t, id) = tor_room_with_ranged(150.0, 0.0);
+        tor(&mut room, 1, 0.0, 10, t); // 기본 1타(앞 부채꼴) 70
+        step_monsters(&mut room, t, 600);
+        let hp = room.monsters.as_ref().unwrap().monster(id).map(|m| m.hp);
+        assert_eq!(hp, Some(family::TOR_HP - 70.0), "대검 1타가 졸개에게도 들어감");
+        // 활 기본 사격: 직선 위 첫 몬스터
+        let (mut room, t, id) = tor_room_with_ranged(1200.0, 0.0);
+        let archer = room.find(1).unwrap();
+        room.members[archer].tor = tor::TorState::with_hero(HERO_BOW);
+        room.tor_attack(archer, 0.0, 30.0, t);
+        step_monsters(&mut room, t, 800);
+        let hp = room.monsters.as_ref().unwrap().monster(id).map(|m| m.hp);
+        assert_eq!(hp, Some(family::TOR_HP - 70.0), "화살이 졸개에게 닿음");
+    }
+
+    #[test]
+    fn tor_ranged_minion_bolt_hits_the_player_unless_they_move() {
+        let (mut room, t, _) = tor_room_with_ranged(1200.0, 0.0);
+        step_monsters(&mut room, t, 1_600); // 예고 0.7초 + 약 0.6초 비행
+        assert_eq!(member(&room, 1).hp, 2100.0 - family::TOR_BOLT_DAMAGE, "가만히 있으면 맞는다");
+        // 쏜 뒤 옆으로 2m 비키면 빗나간다
+        let (mut room, t, _) = tor_room_with_ranged(1200.0, 0.0);
+        step_monsters(&mut room, t, 800);
+        assert!(!room.attacks.is_empty() || room.monster_attacks.values().count() > 0, "쏘는 중");
+        place(&mut room, 1, 0.0, 200.0);
+        step_monsters(&mut room, t + 800, 800);
+        assert_eq!(member(&room, 1).hp, 2100.0, "옆걸음으로 피함");
     }
 
     fn put_sim(room: &mut Room, id: u32, x: f32, y: f32) {

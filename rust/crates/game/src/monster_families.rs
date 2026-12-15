@@ -22,29 +22,35 @@ pub mod family {
     pub const SPIRIT_ELITE: u8 = 9;
     pub const SPIDER: u8 = 10;
     pub const SPIDER_ELITE: u8 = 11;
+    /// ToR(Tower of Rivals) 원거리 졸개(원고 9-2 원거리형, `--tor-ranged`). 정령처럼 거리를 두고 쏘지만 ToR 데모 수치를 쓴다
+    pub const TOR_RANGED: u8 = 12;
 
     pub fn is_family(kind: u8) -> bool {
-        (BEAST..=SPIDER_ELITE).contains(&kind)
+        (BEAST..=SPIDER_ELITE).contains(&kind) || kind == TOR_RANGED
     }
     /// 정예(망령 지휘관 2 포함)
     pub fn is_elite(kind: u8) -> bool {
         matches!(kind, 2 | ALPHA | GOLEM_ELITE | SPIRIT_ELITE | SPIDER_ELITE)
     }
     pub fn index(kind: u8) -> usize {
-        (kind - BEAST) as usize
+        if kind == TOR_RANGED {
+            8
+        } else {
+            (kind - BEAST) as usize
+        }
     }
 
-    pub const MAX_HP: [f32; 8] = [45.0, 170.0, 220.0, 520.0, 60.0, 180.0, 70.0, 200.0];
+    pub const MAX_HP: [f32; 9] = [45.0, 170.0, 220.0, 520.0, 60.0, 180.0, 70.0, 200.0, TOR_HP];
     /// 추적 속도(cm/s). 플레이어 기본 이동은 약 400
-    pub const SPEED: [f32; 8] = [330.0, 300.0, 150.0, 140.0, 190.0, 200.0, 230.0, 230.0];
+    pub const SPEED: [f32; 9] = [330.0, 300.0, 150.0, 140.0, 190.0, 200.0, 230.0, 230.0, TOR_SPEED];
 
     // 부채꼴 근접(물기·내려치기). 0은 쓰지 않음
-    pub const MELEE_TRIGGER: [f32; 8] = [140.0, 165.0, 200.0, 0.0, 0.0, 0.0, 140.0, 140.0];
-    pub const MELEE_RANGE: [f32; 8] = [150.0, 185.0, 230.0, 0.0, 0.0, 0.0, 150.0, 150.0];
-    pub const MELEE_HALF_ANGLE: [f32; 8] = [50.0, 55.0, 70.0, 0.0, 0.0, 0.0, 50.0, 50.0];
-    pub const MELEE_DAMAGE: [f32; 8] = [6.0, 14.0, 20.0, 0.0, 0.0, 0.0, 8.0, 11.0];
-    pub const MELEE_TELL_MS: [u32; 8] = [380, 520, 950, 0, 0, 0, 450, 450];
-    pub const MELEE_RECOVER_MS: [u32; 8] = [450, 800, 1300, 0, 0, 0, 600, 600];
+    pub const MELEE_TRIGGER: [f32; 9] = [140.0, 165.0, 200.0, 0.0, 0.0, 0.0, 140.0, 140.0, 0.0];
+    pub const MELEE_RANGE: [f32; 9] = [150.0, 185.0, 230.0, 0.0, 0.0, 0.0, 150.0, 150.0, 0.0];
+    pub const MELEE_HALF_ANGLE: [f32; 9] = [50.0, 55.0, 70.0, 0.0, 0.0, 0.0, 50.0, 50.0, 0.0];
+    pub const MELEE_DAMAGE: [f32; 9] = [6.0, 14.0, 20.0, 0.0, 0.0, 0.0, 8.0, 11.0, 0.0];
+    pub const MELEE_TELL_MS: [u32; 9] = [380, 520, 950, 0, 0, 0, 450, 450, 0];
+    pub const MELEE_RECOVER_MS: [u32; 9] = [450, 800, 1300, 0, 0, 0, 600, 600, 0];
 
     // 야수 우두머리 포효
     pub const HOWL_TRIGGER: f32 = 900.0;
@@ -108,6 +114,27 @@ pub mod family {
     pub const WEB_SLOW: f32 = 0.45;
     pub const WEB_SLOW_MS: u32 = 2500;
     pub const WEB_COOLDOWN_MS: u32 = 7000;
+
+    // ToR 원거리 졸개(ToR_Mood TorMonster.cpp 원거리형과 같은 동작, 수치는 온라인 체력 2100·공격력 70 기준 데모 값)
+    /// 체력: ToR 대검 기본 3타 한 바퀴 남짓
+    pub const TOR_HP: f32 = 420.0;
+    /// 이동 초속 3.5m(원고 9-3)
+    pub const TOR_SPEED: f32 = 350.0;
+    /// 10~16m를 유지하고 18m 안에서 쏜다
+    pub const TOR_KEEP_NEAR: f32 = 1000.0;
+    pub const TOR_KEEP_FAR: f32 = 1600.0;
+    pub const TOR_SIGHT: f32 = 1800.0;
+    /// 예고 0.7초 → 초속 20m 구체(쏘는 순간 대상 자리, 반경 0.75m)
+    pub const TOR_TELL_MS: u32 = 700;
+    pub const TOR_BOLT_SPEED: f32 = 2000.0;
+    pub const TOR_BOLT_RADIUS: f32 = 75.0;
+    pub const TOR_BOLT_DAMAGE: f32 = 100.0;
+    /// 공격 간격 2초(원고 9-3)
+    pub const TOR_COOLDOWN_MS: u32 = 2000;
+    /// 15m 안에 보이는 플레이어가 들어오면 반응한다(원고 9-2). 캠프 중심에서 25m 넘게 끌리면 돌아간다
+    pub const TOR_REACT: f32 = 1500.0;
+    pub const TOR_LEASH: f32 = 2500.0;
+    pub const TOR_LOSE_DISTANCE: f32 = 2300.0;
 }
 use family::*;
 
@@ -190,7 +217,8 @@ fn melee(m: &mut Monster, target: &MonsterPlayer, now_ms: u32, events: &mut Mons
 /// 투사체(정령 구체·거미줄): 예고가 끝나면 날아가 목표 지점에 닿는다
 #[allow(clippy::too_many_arguments)]
 fn shoot(m: &mut Monster, target: &MonsterPlayer, distance_to: f32, now_ms: u32, tell_ms: u32, radius: f32, damage: f32, web: bool, events: &mut MonsterEvents) {
-    let travel_ms = (distance_to / BOLT_SPEED * 1000.0) as u32;
+    let speed = if m.kind == TOR_RANGED { TOR_BOLT_SPEED } else { BOLT_SPEED };
+    let travel_ms = (distance_to / speed * 1000.0) as u32;
     let strike = Strike::Bolt { x: target.x, y: target.y, radius, damage, web };
     tell(m, target.x, target.y, now_ms, tell_ms, now_ms.wrapping_add(tell_ms + travel_ms), strike, events);
 }
@@ -231,7 +259,7 @@ pub(super) fn act(terrain: Terrain, m: &mut Monster, target: &MonsterPlayer, dis
             }
             match m.kind {
                 BEAST | ALPHA if dist > 170.0 => walk(terrain, m, to_x, to_y, speed(m), dt),
-                SPIRIT | SPIRIT_ELITE => keep_distance(terrain, m, target, dist, dt),
+                SPIRIT | SPIRIT_ELITE | TOR_RANGED => keep_distance(terrain, m, target, dist, dt),
                 _ => {}
             }
             None
@@ -257,6 +285,14 @@ fn decide(terrain: Terrain, m: &mut Monster, target: &MonsterPlayer, dist: f32, 
                 tell(m, target.x, target.y, now_ms, SLAM_TELL_MS, now_ms.wrapping_add(SLAM_TELL_MS), strike, events);
             } else {
                 walk(terrain, m, to_x, to_y, speed(m), dt);
+            }
+        }
+        TOR_RANGED => {
+            if dist <= TOR_SIGHT && sight && reached(now_ms, m.skill2_ready_ms) {
+                m.skill2_ready_ms = now_ms.wrapping_add(TOR_COOLDOWN_MS);
+                shoot(m, target, dist, now_ms, TOR_TELL_MS, TOR_BOLT_RADIUS, TOR_BOLT_DAMAGE, false, events);
+            } else {
+                keep_distance(terrain, m, target, dist, dt);
             }
         }
         SPIRIT | SPIRIT_ELITE => {
@@ -320,10 +356,13 @@ fn finish(m: &mut Monster, now_ms: u32) -> Option<Howl> {
 /// 정령: 가까우면 물러나고, 멀거나 안 보이면 다가간다
 fn keep_distance(terrain: Terrain, m: &mut Monster, target: &MonsterPlayer, dist: f32, dt: f32) {
     let (to_x, to_y) = (target.x - m.x, target.y - m.y);
-    if dist < KEEP_NEAR {
+    let (near, far) = if m.kind == TOR_RANGED { (TOR_KEEP_NEAR, TOR_KEEP_FAR) } else { (KEEP_NEAR, KEEP_FAR) };
+    // ToR: 캠프 끈 끝 근처(25m의 60%)면 더 물러나지 않고 버틴다(쫓아오면 잡을 수 있게)
+    let tethered = m.kind == TOR_RANGED && m.home.is_some_and(|(hx, hy)| distance(m.x, m.y, hx, hy) > TOR_LEASH * 0.6);
+    if dist < near && !tethered {
         walk(terrain, m, -to_x, -to_y, speed(m), dt);
         m.yaw = to_y.atan2(to_x) * DEGREES; // 물러나면서도 대상을 본다
-    } else if dist > KEEP_FAR || !terrain.line_of_sight(m.x, m.y, target.x, target.y) {
+    } else if dist > far || !terrain.line_of_sight(m.x, m.y, target.x, target.y) {
         walk(terrain, m, to_x, to_y, speed(m), dt);
     } else {
         m.yaw = to_y.atan2(to_x) * DEGREES;

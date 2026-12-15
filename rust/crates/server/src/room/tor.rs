@@ -13,11 +13,28 @@
 //! - v29 대검 패링(행동 13, 우클릭): 누른 시각(회피처럼 지연만큼 되감아 인정)부터 0.3초 동안 앞쪽 ±100°에서 온
 //!   플레이어 근접 공격(투사체 제외)을 막는다(`HitResult::Parried`, 피해 0). 막힌 공격자는 1초 경직(준비 중인 기술도 끊긴다).
 //!   성공하면 바로 반격할 수 있고, 헛치면 0.8초 동안 다른 행동을 못 한다(데모 수치).
+//! - 12.16 원거리 졸개(`--tor-ranged N`, 몬스터 종류 12 `family::TOR_RANGED`): `tor_camps` 자리에 캠프. ToR 행동은 같은 모양을
+//!   몬스터 판정(`MonsterField::queue_area`)에도 예약한다. 프로토콜은 그대로(S_MonsterBatch·MonsterBolt·S_MonsterHit).
 
 use super::status::{self, Effects};
 use super::{buffer, ActiveAttack, Room, BODY_RADIUS, GROUND_Z};
 use crate::log;
+use asc_game::field::CampSpot;
+use asc_game::monsters::{family, Area};
 use asc_protocol::*;
+
+/// ToR 원거리 졸개 캠프(`--tor-ranged N`): 팀 시작 자리(45°+90°×팀, 중심에서 6m) 사이 방향(0°·90°·180°·270°)으로
+/// 22m에 하나씩. 시작 자리에서 약 18m라 판이 시작하자마자 반응하지 않는다(반응 15m). 5개부터는 32m 고리에 45° 돌려 놓는다
+pub(super) fn tor_camps(count: u8) -> Vec<CampSpot> {
+    (0..count as usize)
+        .map(|k| {
+            let ring = k / 4;
+            let angle = (90.0 * (k % 4) as f32 + 45.0 * ring as f32).to_radians();
+            let radius = 2_200.0 + 1_000.0 * ring as f32;
+            CampSpot { x: radius * angle.cos(), y: radius * angle.sin(), radius: 100.0, kinds: vec![family::TOR_RANGED] }
+        })
+        .collect()
+}
 
 /// 데모 공격력(레벨 11)
 pub(super) const ATTACK: f32 = TOR_ATTACK;
@@ -384,6 +401,20 @@ impl Room {
             attack.effects.slow_ms = 1_100;
         }
         log!("방 {} ToR: {} 행동 {} (피해 {:.0}, 명중 {}ms 뒤)", self.team_code, name, action, damage, attack.hit_ms.wrapping_sub(now_ms));
+        // 몬스터(원거리 졸개): 같은 모양을 몬스터 판정에도 예약한다. 플레이어 쪽 '한 명만'(강타·화살)은 몬스터에서는
+        // 부채꼴 전체·직선 위 첫 몬스터로 근사한다
+        let first_monster = match d.shape {
+            Shape::FirstInLine { length, half_width, speed } => self.monsters.as_ref().and_then(|monsters| {
+                let area = Area::Line { length, half_width };
+                monsters
+                    .monsters_in(area, origin.x, origin.y, cos, sin)
+                    .into_iter()
+                    .filter_map(|id| monsters.monster(id).map(|m| (m.x, m.y, (m.x - origin.x) * cos + (m.y - origin.y) * sin)))
+                    .min_by(|a, b| a.2.total_cmp(&b.2))
+                    .map(|(x, y, along)| (x, y, (along / speed * 1000.0) as u32))
+            }),
+            _ => None,
+        };
         let hits = d.hits.max(1);
         for hit in 0..hits {
             let mut a = attack.clone();
@@ -395,6 +426,20 @@ impl Room {
             if hit > 0 && matches!(d.shape, Shape::Around { .. }) {
                 a.center = self.members[index].position; // 회전베기는 제자리(첫 위치 기준)
                 a.origin = a.center;
+            }
+            let monster_hit = match d.shape {
+                Shape::Cone { range, half_angle } | Shape::Nearest { range, half_angle } => Some((Area::Cone { range, half_angle }, origin, a.hit_ms)),
+                Shape::Line { length, half_width } => Some((Area::Line { length, half_width }, origin, a.hit_ms)),
+                Shape::FirstInLine { .. } => first_monster.map(|(x, y, travel)| {
+                    (Area::Circle { radius: 90.0 }, Vec3 { x, y, z: origin.z }, now_ms + windup + hit * d.interval_ms + travel)
+                }),
+                Shape::Around { radius } | Shape::Leap { radius } | Shape::Point { radius, .. } | Shape::Aimed { radius, .. } => {
+                    Some((Area::Circle { radius }, a.center, a.hit_ms))
+                }
+                Shape::SelfOnly => None,
+            };
+            if let (Some(monsters), Some((area, at, hit_ms))) = (self.monsters.as_mut(), monster_hit) {
+                monsters.queue_area(player_id, 0, area, at.x, at.y, yaw, damage, hit_ms, d.stun_ms);
             }
             self.start_attack(a, now_ms, true);
         }

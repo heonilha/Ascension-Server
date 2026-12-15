@@ -211,3 +211,30 @@ fn spider_elite_webs_from_range() {
     f.damage(spider, 1, 10.0, 1.0, 0.0, now, &mut events);
     assert!(f.monster(spider).unwrap().stagger_until_ms <= now, "elite_spider_not_staggered");
 }
+
+#[test]
+fn tor_ranged_camp_reacts_at_15m_keeps_10_to_16m_and_shoots_fast_bolts() {
+    use asc_game::field::CampSpot;
+    let mut f = field();
+    f.set_camps(&[CampSpot { x: 0.0, y: 0.0, radius: 100.0, kinds: vec![family::TOR_RANGED] }], 0);
+    let id = f.monsters()[0].id;
+    assert_eq!(f.monster(id).unwrap().max_hp, family::TOR_HP);
+    let mut now = 0;
+    // 15m 밖: 그대로 있다
+    let far = run(&mut f, &mut now, 1000, &[player(2000.0, 0.0)]);
+    assert!(far.is_empty() && f.monster(id).unwrap().aggro.is_none(), "tor_ranged_ignores_far_players");
+    // 12m: 맞지 않아도 반응해 쏜다(예고 0.7초 + 초속 20m)
+    let tells = run(&mut f, &mut now, 500, &[player(1200.0, 0.0)]);
+    let bolt = tells.iter().find(|t| t.monster_id == id && !t.cancel).expect("tor_ranged_shoots_at_12m");
+    match bolt.strike {
+        Strike::Bolt { x, damage, radius, web, .. } => assert!(x == 1200.0 && damage == family::TOR_BOLT_DAMAGE && radius == family::TOR_BOLT_RADIUS && !web),
+        other => panic!("bolt expected: {other:?}"),
+    }
+    let travel = bolt.hit_ms - bolt.start_ms - family::TOR_TELL_MS;
+    let expect = ((1200.0 - f.monster(id).unwrap().x) / family::TOR_BOLT_SPEED * 1000.0) as u32;
+    assert!(travel.abs_diff(expect) <= 60, "tor_bolt_flies_at_20mps: {travel} vs {expect}");
+    // 5m까지 다가오면 물러난다
+    let x0 = f.monster(id).unwrap().x;
+    run(&mut f, &mut now, 1000, &[player(x0 + 500.0, 0.0)]);
+    assert!(f.monster(id).unwrap().x < x0 - 100.0, "tor_ranged_backs_off");
+}
