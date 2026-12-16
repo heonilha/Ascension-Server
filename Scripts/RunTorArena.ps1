@@ -7,7 +7,7 @@
 # The client must load the same file (RunOnline.ps1 -Map, default) or prediction jumps near walls.
 # Monsters: ranged minions only (--tor-ranged, 4 camps 22 m from the center between the team starts; -Ranged 0 = none).
 # Deaths respawn at the team's start position (--respawn-at-base 1).
-# Zone (circle) radii at round 1-4 start, scaled from the design (map -> 350m -> 200m -> 80m -> 0) to the 120m arena: 90m -> 42m -> 24m -> 10m -> 0.
+# Zone (circle) radii at round 1-4 start. 12.16: same as the client's solo round (52m start, 13m) so the server zone is the one storm players see: 52m -> 30m -> 13m -> 5m -> 0.
 # Players push each other apart (--player-collision 1); dodging passes through.
 # v26: ToR greatsword actions are judged on the server with the demo numbers (--tor-skills 1, HP 2100).
 # Teammates on other PCs connect to <this PC's IPv4>:7777 (open the firewall once, see RunServer.ps1).
@@ -17,7 +17,7 @@ param(
     [int]$BaseRadius = 600,
     [double]$TimeScale = 1.0,
     [string]$Map = 'data/ToR_ForestHill_Play.txt',
-    [string]$ZoneRadii = '9000,4200,2400,1000',
+    [string]$ZoneRadii = '5200,3000,1300,500',
     [int]$Ranged = 4,
     # Start level on the ToR curve (design 5-4, max 18). 11 = current demo (all skills open); 1 = as designed.
     [int]$StartLevel = 11,
