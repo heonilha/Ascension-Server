@@ -33,11 +33,12 @@ fn tor_arena_team_starts_are_open() {
 
 #[test]
 fn tor_arena_edge_walls_close_the_field() {
+    // 12.16부터 맵 전체(지표면 격자): 걸어서 닿는 곳 바깥은 막혀 있고, 가장자리 벽은 지형 끝(약 340m)에 있다.
+    // 어느 방향으로든 시작 자리에서 600m 직선은 막힌 곳을 지난다
     let map = load();
-    for (x, y) in [(6050.0, 0.0), (-6050.0, 0.0), (0.0, 6050.0), (0.0, -6050.0)] {
-        assert!(map.blocked(at(x, y), R), "가장자리 ({x}, {y})가 열려 있음");
+    for (x, y) in [(60000.0, 0.0), (-60000.0, 0.0), (0.0, 60000.0), (0.0, -60000.0)] {
+        assert!(map.line_blocked(at(0.0, 0.0), at(x, y)), "({x}, {y}) 방향이 열려 있음");
     }
-    assert!(map.line_blocked(at(0.0, 0.0), at(7000.0, 0.0)), "가장자리 벽 너머로 공격이 통과");
 }
 
 #[test]

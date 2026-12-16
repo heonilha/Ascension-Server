@@ -82,7 +82,66 @@ namespace asc::move
     struct World
     {
         std::vector<Obstacle> obstacles;
+        // 12.16 칸 색인: 4m 칸마다 가까운(경계 상자 + kIndexMargin) 장애물 번호(오름차순). 장애물 수만 개인 지표면 격자
+        // 충돌 파일에서도 한 걸음에 근처 것만 본다. 번호 순서는 전체 순회와 같아서 서버·클라이언트 결과가 같다.
+        // ParseWorld가 채운다. obstacles를 따로 고치면 indexed 수가 달라져 전체 순회로 돌아간다.
+        float cellX0 = 0.f, cellY0 = 0.f;
+        int cols = 0, rows = 0;
+        std::size_t indexed = 0;
+        std::vector<std::vector<std::uint32_t>> cells;
     };
+
+    inline constexpr float kIndexCell = 400.f;
+    inline constexpr float kIndexMargin = 150.f; // kRadius(34) + 한 틱에 밀려날 수 있는 거리보다 넉넉히
+
+    inline void BuildIndex(World& world)
+    {
+        world.cells.clear();
+        world.indexed = 0;
+        world.cols = world.rows = 0;
+        if (world.obstacles.empty()) return;
+        float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+        for (const Obstacle& o : world.obstacles)
+        {
+            if (o.minX < -1e29f || o.maxX > 1e29f || o.minY < -1e29f || o.maxY > 1e29f) return; // 경계 상자 없는 장애물: 색인 안 씀
+            x0 = std::min(x0, o.minX - kIndexMargin);
+            y0 = std::min(y0, o.minY - kIndexMargin);
+            x1 = std::max(x1, o.maxX + kIndexMargin);
+            y1 = std::max(y1, o.maxY + kIndexMargin);
+        }
+        const int cols = int(std::ceil((x1 - x0) / kIndexCell)) + 1, rows = int(std::ceil((y1 - y0) / kIndexCell)) + 1;
+        if (cols <= 0 || rows <= 0 || double(cols) * rows > 4.0e6) return;
+        world.cellX0 = x0;
+        world.cellY0 = y0;
+        world.cols = cols;
+        world.rows = rows;
+        world.cells.assign(std::size_t(cols) * rows, {});
+        for (std::size_t i = 0; i < world.obstacles.size(); ++i)
+        {
+            const Obstacle& o = world.obstacles[i];
+            const int cx0 = int((o.minX - kIndexMargin - x0) / kIndexCell), cx1 = int((o.maxX + kIndexMargin - x0) / kIndexCell);
+            const int cy0 = int((o.minY - kIndexMargin - y0) / kIndexCell), cy1 = int((o.maxY + kIndexMargin - y0) / kIndexCell);
+            for (int cy = std::max(cy0, 0); cy <= std::min(cy1, rows - 1); ++cy)
+                for (int cx = std::max(cx0, 0); cx <= std::min(cx1, cols - 1); ++cx)
+                    world.cells[std::size_t(cy) * cols + cx].push_back(std::uint32_t(i));
+        }
+        world.indexed = world.obstacles.size();
+    }
+
+    // (x, y) 근처(kIndexMargin 안) 장애물을 번호 순서로 f에 넘긴다. 색인이 없으면 전부
+    template <class F>
+    inline void ForNear(const World& world, float x, float y, F&& f)
+    {
+        if (world.indexed != world.obstacles.size() || world.cols == 0)
+        {
+            for (const Obstacle& o : world.obstacles) f(o);
+            return;
+        }
+        if (!(x >= world.cellX0 && y >= world.cellY0)) return; // 모든 장애물에서 멀다(NaN도)
+        const int cx = int((x - world.cellX0) / kIndexCell), cy = int((y - world.cellY0) / kIndexCell);
+        if (cx >= world.cols || cy >= world.rows) return;
+        for (const std::uint32_t i : world.cells[std::size_t(cy) * world.cols + cx]) f(world.obstacles[i]);
+    }
 
     struct Input
     {
@@ -182,6 +241,7 @@ namespace asc::move
             error = "version " + std::to_string(version) + " or no obstacles";
             return false;
         }
+        BuildIndex(out);
         return true;
     }
 
@@ -243,11 +303,10 @@ namespace asc::move
     inline float FloorHeight(const World& world, float x, float y, float feetZ)
     {
         float floor = 0.f;
-        for (const Obstacle& o : world.obstacles)
-        {
-            if (o.zMax <= floor || o.zMax > feetZ + kStepUp || FarFrom(o, x, y, 0.f)) continue;
+        ForNear(world, x, y, [&](const Obstacle& o) {
+            if (o.zMax <= floor || o.zMax > feetZ + kStepUp || FarFrom(o, x, y, 0.f)) return;
             if (SignedDistance({x, y}, o.polygon) < 0.f) floor = o.zMax;
-        }
+        });
         return floor;
     }
 
@@ -257,12 +316,11 @@ namespace asc::move
         for (int iteration = 0; iteration < 4; ++iteration)
         {
             bool moved = false;
-            for (const Obstacle& o : world.obstacles)
-            {
-                if (!SolidAt(o, s.z) || FarFrom(o, s.x, s.y, kRadius)) continue;
+            ForNear(world, s.x, s.y, [&](const Obstacle& o) {
+                if (!SolidAt(o, s.z) || FarFrom(o, s.x, s.y, kRadius)) return;
                 Vec2 normal{};
                 const float d = SignedDistance({s.x, s.y}, o.polygon, &normal);
-                if (d >= kRadius) continue;
+                if (d >= kRadius) return;
                 const float push = kRadius - d;
                 s.x += normal.x * push;
                 s.y += normal.y * push;
@@ -273,7 +331,7 @@ namespace asc::move
                     s.vy -= normal.y * into;
                 }
                 moved = true;
-            }
+            });
             if (!moved) break;
         }
     }
