@@ -20,7 +20,7 @@ use super::status::{self, Effects};
 use super::{buffer, ActiveAttack, Room, BODY_RADIUS, GROUND_Z};
 use crate::log;
 use asc_game::field::CampSpot;
-use asc_game::monsters::{family, Area};
+use asc_game::monsters::{family, Area, MonsterEvents};
 use asc_protocol::*;
 
 /// ToR 졸개(`--tor-ranged N`): 12.17 사용자 요청으로 맵 중앙(원점)에만 놓는다. 바깥 캠프는 벽·언덕에 끼어 맞지 않았다.
@@ -101,6 +101,8 @@ const PUSH_SHIELD_MS: u32 = 3_000;
 pub(super) const PARRY_ACTION: u8 = 13;
 /// v30 방패 내림(행동 번호): 우클릭을 놓았다. 판정 없이 다른 사람 화면의 든 자세를 푼다
 pub(super) const GUARD_LOWER_ACTION: u8 = 14;
+/// v30 방패를 든 동안(패링 누름 ~ 내림) 앞쪽에서 온 공격의 받는 피해 배율(데모 가설 -50%)
+pub(super) const GUARD_TAKEN: f32 = 0.5;
 /// 막는 시간(누른 시각부터)
 pub(super) const PARRY_WINDOW_MS: u32 = 300;
 /// 헛쳤을 때 다른 행동을 못 하는 시간(누른 시각부터). 연타로 늘 막고 있지 못하게 한다
@@ -198,6 +200,19 @@ pub(super) struct TorState {
     vulnerable_until_ms: u32,
     /// v29 패링: 인정한 누른 시각과 그때 바라본 방향(없으면 None)
     parry: Option<(u32, f32)>,
+    /// v30 방패를 들고 있다(패링을 받아들인 때부터 내림 행동 14까지)
+    guard_up: bool,
+}
+
+/// `from`이 `position`에서 `yaw` 쪽 ±PARRY_HALF_ANGLE 안인가(겹쳐 서 있으면 앞으로 본다)
+fn in_front(yaw: f32, from: Vec3, position: Vec3) -> bool {
+    let (dx, dy) = (from.x - position.x, from.y - position.y);
+    let distance = dx.hypot(dy);
+    if distance < 1.0 {
+        return true;
+    }
+    let radians = yaw.to_radians();
+    (dx * radians.cos() + dy * radians.sin()) / distance >= PARRY_HALF_ANGLE.to_radians().cos()
 }
 
 /// 행동이 이 영웅의 것인가(대검 0~7·10~12, 활 20~27·30)
@@ -219,6 +234,7 @@ impl TorState {
         self.vulnerable_until_ms = 0;
         self.has_combo = false;
         self.parry = None;
+        self.guard_up = false;
     }
 }
 
@@ -494,6 +510,7 @@ impl Room {
         }
         let accepted = asc_game::combat_rules::clamp_press_time(press_ms, now_ms, asc_game::combat_rules::allowed_rewind_ms(&rules, member.rtt_ms));
         member.tor.parry = Some((accepted, yaw));
+        member.tor.guard_up = true;
         member.tor.busy_until_ms = accepted + PARRY_RECOVERY_MS;
         member.tor.has_combo = false;
         log!("방 {} ToR 패링: {} (되감기 {}ms)", self.team_code, member.name, now_ms - accepted);
@@ -520,6 +537,7 @@ impl Room {
         if hero != HERO_GREATSWORD {
             return;
         }
+        self.members[index].tor.guard_up = false;
         let mut start = make::<SAttackStart>();
         start.attack_id = self.next_attack_id;
         self.next_attack_id = self.next_attack_id.wrapping_add(1);
@@ -535,21 +553,24 @@ impl Room {
 
     /// 이 공격을 `index`가 패링으로 막는가(`position` = 명중 순간 대상 위치)
     pub(super) fn tor_parries(&self, index: usize, attack: &ActiveAttack, position: Vec3) -> bool {
-        if attack.ranged || attack.attacker_id == 0 {
-            return false; // 화살·검기 같은 투사체와 몬스터·서버 공격은 막지 못한다
+        if attack.ranged || (attack.attacker_id == 0 && attack.monster_id == 0) {
+            return false; // 화살·검기 같은 투사체와 서버 공격(자기장 등)은 막지 못한다. v30: 몬스터 근접 공격은 막는다
         }
         let Some((from_ms, yaw)) = self.members[index].tor.parry else { return false };
         if !(from_ms <= attack.hit_ms && attack.hit_ms <= from_ms + PARRY_WINDOW_MS) {
             return false;
         }
         // 공격이 온 쪽(근접은 공격자 자리, 도약은 착지 중심)이 바라본 방향 앞쪽이어야 한다
-        let (dx, dy) = (attack.origin.x - position.x, attack.origin.y - position.y);
-        let distance = dx.hypot(dy);
-        if distance < 1.0 {
-            return true;
+        in_front(yaw, attack.origin, position)
+    }
+
+    /// v30 방패를 든 동안 앞쪽에서 온 공격은 피해 `GUARD_TAKEN`배(투사체 포함, 바라보는 방향 = 든 순간 방향)
+    pub(super) fn tor_guard_scale(&self, index: usize, attack: &ActiveAttack, position: Vec3) -> f32 {
+        let tor = &self.members[index].tor;
+        match tor.parry {
+            Some((_, yaw)) if tor.guard_up && in_front(yaw, attack.origin, position) => GUARD_TAKEN,
+            _ => 1.0,
         }
-        let radians = yaw.to_radians();
-        (dx * radians.cos() + dy * radians.sin()) / distance >= PARRY_HALF_ANGLE.to_radians().cos()
     }
 
     /// 패링 성공: 피해 없이 알리고, 막은 사람은 바로 반격할 수 있게, 공격자는 경직
@@ -568,6 +589,15 @@ impl Room {
         log!("방 {} 판정: 공격 {} → {} 패링", self.team_code, attack.attack_id, member.name);
         self.broadcast(buffer(&result));
         self.mark_combat(attack.attacker_id, attack.hit_ms);
+        if attack.attacker_id == 0 && attack.monster_id != 0 {
+            // v30 몬스터 공격을 막았다: 그 몬스터 1초 경직(정예는 경직되지 않는다, 몬스터 규칙)
+            let mut events = MonsterEvents::default();
+            if let Some(monsters) = self.monsters.as_mut() {
+                monsters.stagger(attack.monster_id, PARRY_STUN_MS, attack.hit_ms, &mut events);
+            }
+            self.apply_monster_events(&events, attack.hit_ms);
+            return;
+        }
         if let Some(attacker) = self.find(attack.attacker_id) {
             if !self.members[attacker].dead && !self.is_downed(attacker) {
                 let mut stun = attack.clone();

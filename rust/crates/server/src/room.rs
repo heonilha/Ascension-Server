@@ -1982,6 +1982,7 @@ impl Room {
             self.tor_parry_success(index, attack); // v29 대검 패링: 회피보다 먼저 본다(반격 기회를 준다)
             return;
         }
+        let guard = if self.options.tor_skills { self.tor_guard_scale(index, attack, position) } else { 1.0 }; // v30 방패 든 동안 앞쪽 피해 감소
         let member = &mut self.members[index];
 
         let dodge = member.dodges.iter().find(|d| in_iframe(&rules, d.server_ms, attack.hit_ms)).copied();
@@ -2007,7 +2008,7 @@ impl Room {
         } else {
             result.result = HitResult::Hit.raw();
             // 보호막(스킬)이 먼저 받는다(자기장 피해는 따로라 흡수하지 않는다)
-            let mut damage = attack.damage * taken * crit_scale;
+            let mut damage = attack.damage * taken * crit_scale * guard;
             result.crit = (crit_scale > 1.0) as u8;
             member.last_hurt_ms = attack.hit_ms;
             if member.shield_hp > 0.0 && attack.hit_ms < member.shield_until_ms {
@@ -2802,6 +2803,41 @@ mod tests {
     }
 
     #[test]
+    fn tor_guard_halves_front_damage_until_lowered() {
+        // v30 방패를 든 동안(창이 끝난 뒤에도) 앞쪽 공격은 절반, 내리면 그대로
+        let (mut room, t) = tor_room();
+        place(&mut room, 2, 150.0, 0.0);
+        parry(&mut room, 2, 180.0, t);
+        tor(&mut room, 1, 0.0, 10, t + 1_000); // 명중 t + 1350
+        room.update_combat(t + 2_000);
+        assert_eq!(member(&room, 2).hp, 2100.0 - 35.0, "든 동안 앞쪽 -50%");
+        let index = room.find(2).unwrap();
+        room.tor_guard_lower(index, 180.0, t + 2_100);
+        tor(&mut room, 1, 0.0, 11, t + 2_200);
+        room.update_combat(t + 3_500);
+        assert_eq!(member(&room, 2).hp, 2100.0 - 35.0 - 70.0, "내리면 감소 없음");
+    }
+
+    #[test]
+    fn tor_parry_blocks_monster_melee_and_staggers_it() {
+        // v30 몬스터 근접 공격도 패링: 피해 0, 몬스터 1초 경직
+        let (mut room, t, id) = tor_room_with_ranged(300.0, 0.0);
+        place(&mut room, 2, 150.0, 0.0);
+        let z = member(&room, 2).position.z;
+        let at = Vec3 { x: 300.0, y: 0.0, z };
+        let mut attack = ActiveAttack::new(AttackKind::MonsterArc, t + 350, at, at, 300.0, 100.0);
+        attack.yaw = 180.0;
+        attack.half_angle = 60.0;
+        attack.monster_id = id;
+        room.start_attack(attack, t, true);
+        parry(&mut room, 2, 0.0, t + 200); // 몬스터 쪽을 본다
+        room.update_combat(t + 1_000);
+        assert_eq!(member(&room, 2).hp, 2100.0, "몬스터 공격을 막음");
+        let until = room.monsters.as_ref().unwrap().monster(id).unwrap().stagger_until_ms;
+        assert!(until >= t + 350 + 1_000 - 1, "몬스터 1초 경직({until})");
+    }
+
+    #[test]
     fn tor_parry_fails_from_behind_late_or_against_arrows() {
         // 뒤를 보고 막으면 맞는다
         let (mut room, t) = tor_room();
@@ -2816,7 +2852,7 @@ mod tests {
         parry(&mut room, 2, 180.0, t);
         tor(&mut room, 1, 0.0, 10, t + 100); // 명중 t + 450
         room.update_combat(t + 1_000);
-        assert_eq!(member(&room, 2).hp, 2100.0 - 70.0, "창 0.3초 밖");
+        assert_eq!(member(&room, 2).hp, 2100.0 - 35.0, "창 0.3초 밖: 막지 못하고 든 방패로 절반(v30)");
         assert!(!status::active(member(&room, 1).stun_until_ms, t + 1_000));
         tor(&mut room, 2, 180.0, 10, t + 500);
         assert!(room.attacks.iter().all(|a| a.attacker_id != 2), "헛친 패링 뒤 잠김");
@@ -2829,7 +2865,7 @@ mod tests {
         parry(&mut room, 2, 0.0, t); // 사수 쪽을 본다
         room.tor_attack(archer, 180.0, 30.0, t + 10);
         room.update_combat(t + 2_000);
-        assert_eq!(member(&room, 2).hp, 2100.0 - 70.0, "투사체는 패링 불가");
+        assert_eq!(member(&room, 2).hp, 2100.0 - 35.0, "투사체는 패링 불가(든 방패로 절반만, v30)");
     }
 
     #[test]
