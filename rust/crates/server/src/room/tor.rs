@@ -27,7 +27,9 @@ use asc_protocol::*;
 /// 22m에 하나씩, 5개부터는 32m·42m… 고리에 45°씩 돌려 놓는다. 12.17: 캠프 하나 = 근접 졸개 2 + 원거리 졸개 1
 /// (데모 무리처럼 섞음). 맞기 전에는 덤비지 않으니 시작 자리 가까이 있어도 된다
 pub(super) fn tor_camps(count: u8, boss: u8) -> Vec<CampSpot> {
+    // 12.17: 시작 자리 서쪽(180°, 22m) 캠프는 뺀다. 시작할 때 오른쪽에 보이는데 공격이 맞지 않는다(사용자 요청으로 뺌)
     let minions = (0..count as usize)
+        .filter(|&k| k != 2)
         .map(|k| {
             let ring = k / 4;
             let angle = (90.0 * (k % 4) as f32 + 45.0 * ring as f32).to_radians();
