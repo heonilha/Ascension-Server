@@ -1105,6 +1105,10 @@ impl Room {
         }
         self.cancel_revives_by(player_id, now_ms); // 공격하면 살리기가 끊긴다
         self.meditation_interrupted(player_id, now_ms);
+        // 12.17: 공격·기술을 쓰면 그 방향을 바로 바라본다. 이동 입력의 방향만 쓰면 상대 화면은 예전 방향으로
+        // 동작을 시작한 뒤 늦게 돈다(시전자 화면과 동작이 어긋남). 다음 이동 묶음에 실어 보낸다
+        self.members[index].yaw = yaw;
+        self.members[index].dirty = true;
         let kind = AttackKind::from_raw(packet.kind);
 
         // v26 ToR 대검 행동(room/tor.rs)
