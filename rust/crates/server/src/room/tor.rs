@@ -23,29 +23,29 @@ use asc_game::field::CampSpot;
 use asc_game::monsters::{family, Area};
 use asc_protocol::*;
 
-/// ToR 졸개 캠프(`--tor-ranged N`): 팀 시작 자리(45°+90°×팀, 중심에서 6m) 사이 방향(0°·90°·180°·270°)으로
-/// 22m에 하나씩, 5개부터는 32m·42m… 고리에 45°씩 돌려 놓는다. 12.17: 캠프 하나 = 근접 졸개 2 + 원거리 졸개 1
-/// (데모 무리처럼 섞음). 맞기 전에는 덤비지 않으니 시작 자리 가까이 있어도 된다
+/// ToR 졸개(`--tor-ranged N`): 12.17 사용자 요청으로 맵 중앙(원점)에만 놓는다. 바깥 캠프는 벽·언덕에 끼어 맞지 않았다.
+/// 졸개 N마리를 중앙 3m 고리에 고르게(셋째마다 원거리, 나머지 근접). 팀 시작 자리(45°+90°×팀, 6m)와 겹치지 않게
+/// 0°부터 돌린다. 한 마리 = 캠프 하나라 죽은 졸개는 따로 `CAMP_RESPAWN_MS`(30초) 뒤 제자리에 다시 나온다.
+/// 맞기 전에는 덤비지 않으니 시작 자리 가까이 있어도 된다
 pub(super) fn tor_camps(count: u8, boss: u8) -> Vec<CampSpot> {
-    // 12.17: 벽·언덕에 끼어 맞지 않는 캠프는 뺀다(사용자 요청).
-    //   2 = 서쪽 22m(시작할 때 오른쪽). 3·5·7 = 남쪽 돌계단 쪽(270°·225°·315°)으로, 둘레 6m의 36~75%가 막힌 비탈이다
-    let minions = (0..count as usize)
-        .filter(|&k| !matches!(k, 2 | 3 | 5 | 7))
-        .map(|k| {
-            let ring = k / 4;
-            let angle = (90.0 * (k % 4) as f32 + 45.0 * ring as f32).to_radians();
-            let radius = 2_200.0 + 1_000.0 * ring as f32;
-            CampSpot { x: radius * angle.cos(), y: radius * angle.sin(), radius: 320.0, kinds: vec![family::TOR_MELEE, family::TOR_RANGED, family::TOR_MELEE] }
-        });
+    let n = count as usize;
+    let minions = (0..n).map(move |k| {
+        let angle = (360.0 * k as f32 / n.max(1) as f32).to_radians();
+        let kind = if k % 3 == 2 { family::TOR_RANGED } else { family::TOR_MELEE };
+        CampSpot { x: CENTER_RING * angle.cos(), y: CENTER_RING * angle.sin(), radius: 0.0, kinds: vec![kind] }
+    });
     minions.chain(boss_camps(boss)).collect()
 }
 
-/// ToR 보스(`--tor-boss N`, 종류 14 `family::TOR_ELITE`): 중심에서 40m, 135°(팀 2 시작 방향 바깥) 넓은 빈터에 하나.
-/// 둘째부터는 90°씩 돌린 자리(지형에 막히면 `fill_camp`가 둘레를 돌려 본다)
+/// 중앙 졸개 고리 반지름(cm)
+const CENTER_RING: f32 = 300.0;
+
+/// ToR 보스(`--tor-boss N`, 종류 14 `family::TOR_ELITE`): 중앙에서 북쪽(+Y) 15m 빈터. 둘째부터는 90°씩 돌린 자리.
+/// 죽으면 30초 뒤 다시 나온다
 fn boss_camps(count: u8) -> impl Iterator<Item = CampSpot> {
     (0..count as usize).map(|k| {
-        let angle = (135.0 + 90.0 * k as f32).to_radians();
-        CampSpot { x: 4_000.0 * angle.cos(), y: 4_000.0 * angle.sin(), radius: 400.0, kinds: vec![family::TOR_ELITE] }
+        let angle = (90.0 + 90.0 * k as f32).to_radians();
+        CampSpot { x: 1_500.0 * angle.cos(), y: 1_500.0 * angle.sin(), radius: 0.0, kinds: vec![family::TOR_ELITE] }
     })
 }
 
