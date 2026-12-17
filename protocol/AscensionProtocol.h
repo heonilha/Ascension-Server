@@ -15,7 +15,7 @@
 
 namespace asc::proto
 {
-    inline constexpr std::uint16_t kVersion = 29;
+    inline constexpr std::uint16_t kVersion = 30;
     inline constexpr std::uint16_t kMaxPacketSize = 4096;
     inline constexpr std::size_t kNameLength = 32;     // UTF-8, 널 문자 포함
     inline constexpr std::uint8_t kMaxPracticePlayers = 3; // 연습 방 최대 인원
@@ -74,6 +74,8 @@ namespace asc::proto
         C_Revive = 40,       // v15: 기절한 팀원 살리기 시작·취소
         C_Meditate = 41,     // v18: 명상 시작·그만
         S_Meditate = 42,     // v18: 명상 상태(방 전체)
+        C_SetHero = 43,      // v30: 대기·카운트다운 중 영웅 바꾸기
+        S_PlayerHero = 44,   // v30: 플레이어 영웅(방 전체)
     };
 
     // v15: 기절 단계(S_DownedState)
@@ -154,6 +156,8 @@ namespace asc::proto
         Combo1 = 10,   // 기본 1타 100%
         Combo2 = 11,   // 기본 2타 100%
         Combo3 = 12,   // 기본 3타 150%
+        Parry = 13,       // v29 대검 패링: 누른 뒤 0.3초 앞쪽 근접 공격을 막음. 알림은 놓을 때까지 든 자세(v30)
+        GuardLower = 14,  // v30 방패 내림(우클릭 놓음·끊김): 판정 없이 방 전체에 알림(S_AttackStart)
         // v27 활 사수(Hero::Bow). C_Attack.charge = 번호 + 보조값 × 0.99(보조값 0~1: 조준 거리 ÷ 사거리, 강궁은 충전량)
         BowRapid = 20,    // 속사: 35m 직선 첫 적 70% × 3발(0.11초 간격)
         BowRetreat = 21,  // 후퇴 사격: 뒤로 6m(서버가 옮김) + 35m 직선 첫 적 100% × 3발
@@ -788,6 +792,21 @@ namespace asc::proto
         std::uint8_t reason;
     };
 
+    // v30: 영웅 바꾸기(0 대검 공격수, 1 활 사수). 매치가 시작되기 전(대기·카운트다운)에만 받는다
+    struct C_SetHero
+    {
+        PacketHeader header;
+        std::uint8_t hero;
+    };
+
+    // v30: 플레이어의 현재 영웅(방 전체). C_SetHero를 거부했을 때도 본인에게 지금 영웅을 다시 보낸다
+    struct S_PlayerHero
+    {
+        PacketHeader header;
+        std::uint32_t playerId;
+        std::uint8_t hero;
+    };
+
     struct SkillSlot
     {
         std::uint8_t skillNumber; // 0 = 빈 칸
@@ -878,6 +897,8 @@ namespace asc::proto
     static_assert(sizeof(C_Revive) == 9);
     static_assert(sizeof(C_Meditate) == 5);
     static_assert(sizeof(S_Meditate) == 10);
+    static_assert(sizeof(C_SetHero) == 5);
+    static_assert(sizeof(S_PlayerHero) == 9);
 
     // 패킷 타입 → PacketId
     template <class T> struct IdOf;
@@ -921,6 +942,8 @@ namespace asc::proto
     template <> struct IdOf<C_Revive> { static constexpr PacketId value = PacketId::C_Revive; };
     template <> struct IdOf<C_Meditate> { static constexpr PacketId value = PacketId::C_Meditate; };
     template <> struct IdOf<S_Meditate> { static constexpr PacketId value = PacketId::S_Meditate; };
+    template <> struct IdOf<C_SetHero> { static constexpr PacketId value = PacketId::C_SetHero; };
+    template <> struct IdOf<S_PlayerHero> { static constexpr PacketId value = PacketId::S_PlayerHero; };
 
     // 헤더가 채워진 빈 패킷을 만든다. 예: auto p = Make<C_Login>();
     template <class T>

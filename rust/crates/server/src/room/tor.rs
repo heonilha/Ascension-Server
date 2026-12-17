@@ -23,17 +23,27 @@ use asc_game::field::CampSpot;
 use asc_game::monsters::{family, Area};
 use asc_protocol::*;
 
-/// ToR 원거리 졸개 캠프(`--tor-ranged N`): 팀 시작 자리(45°+90°×팀, 중심에서 6m) 사이 방향(0°·90°·180°·270°)으로
-/// 22m에 하나씩. 시작 자리에서 약 18m라 판이 시작하자마자 반응하지 않는다(반응 15m). 5개부터는 32m 고리에 45° 돌려 놓는다
-pub(super) fn tor_camps(count: u8) -> Vec<CampSpot> {
-    (0..count as usize)
+/// ToR 졸개 캠프(`--tor-ranged N`): 팀 시작 자리(45°+90°×팀, 중심에서 6m) 사이 방향(0°·90°·180°·270°)으로
+/// 22m에 하나씩, 5개부터는 32m·42m… 고리에 45°씩 돌려 놓는다. 12.17: 캠프 하나 = 근접 졸개 2 + 원거리 졸개 1
+/// (데모 무리처럼 섞음). 맞기 전에는 덤비지 않으니 시작 자리 가까이 있어도 된다
+pub(super) fn tor_camps(count: u8, boss: u8) -> Vec<CampSpot> {
+    let minions = (0..count as usize)
         .map(|k| {
             let ring = k / 4;
             let angle = (90.0 * (k % 4) as f32 + 45.0 * ring as f32).to_radians();
             let radius = 2_200.0 + 1_000.0 * ring as f32;
-            CampSpot { x: radius * angle.cos(), y: radius * angle.sin(), radius: 100.0, kinds: vec![family::TOR_RANGED] }
-        })
-        .collect()
+            CampSpot { x: radius * angle.cos(), y: radius * angle.sin(), radius: 320.0, kinds: vec![family::TOR_MELEE, family::TOR_RANGED, family::TOR_MELEE] }
+        });
+    minions.chain(boss_camps(boss)).collect()
+}
+
+/// ToR 보스(`--tor-boss N`, 종류 14 `family::TOR_ELITE`): 중심에서 40m, 135°(팀 2 시작 방향 바깥) 넓은 빈터에 하나.
+/// 둘째부터는 90°씩 돌린 자리(지형에 막히면 `fill_camp`가 둘레를 돌려 본다)
+fn boss_camps(count: u8) -> impl Iterator<Item = CampSpot> {
+    (0..count as usize).map(|k| {
+        let angle = (135.0 + 90.0 * k as f32).to_radians();
+        CampSpot { x: 4_000.0 * angle.cos(), y: 4_000.0 * angle.sin(), radius: 400.0, kinds: vec![family::TOR_ELITE] }
+    })
 }
 
 /// 데모 공격력(레벨 11)
@@ -86,6 +96,8 @@ const PUSH_SHIELD_MS: u32 = 3_000;
 
 /// v29 대검 패링(행동 번호)
 pub(super) const PARRY_ACTION: u8 = 13;
+/// v30 방패 내림(행동 번호): 우클릭을 놓았다. 판정 없이 다른 사람 화면의 든 자세를 푼다
+pub(super) const GUARD_LOWER_ACTION: u8 = 14;
 /// 막는 시간(누른 시각부터)
 pub(super) const PARRY_WINDOW_MS: u32 = 300;
 /// 헛쳤을 때 다른 행동을 못 하는 시간(누른 시각부터). 연타로 늘 막고 있지 못하게 한다
@@ -204,6 +216,27 @@ impl TorState {
         self.vulnerable_until_ms = 0;
         self.has_combo = false;
         self.parry = None;
+    }
+}
+
+impl Room {
+    /// v30 `C_SetHero`: 매치가 시작되기 전(대기·카운트다운)에만 영웅을 바꾼다. 바뀌면 방 전체에,
+    /// 거부하면(판 중·ToR 기술 꺼짐) 본인에게만 지금 영웅을 `S_PlayerHero`로 알린다
+    pub(super) fn set_hero_command(&mut self, player_id: u32, packet: &CSetHero) {
+        let Some(index) = self.find(player_id) else { return };
+        let want = if packet.hero == HERO_BOW { HERO_BOW } else { HERO_GREATSWORD };
+        let open = self.options.tor_skills && matches!(self.stage, super::Stage::Waiting | super::Stage::Countdown { .. });
+        let mut reply = make::<SPlayerHero>();
+        reply.player_id = player_id;
+        if !open || self.members[index].tor.hero == want {
+            reply.hero = self.members[index].tor.hero;
+            self.members[index].session.send(buffer(&reply));
+            return;
+        }
+        self.members[index].tor = TorState::with_hero(want);
+        log!("방 {} 영웅 바꿈: {} → {}", self.team_code, self.members[index].name, if want == HERO_BOW { "활" } else { "대검" });
+        reply.hero = want;
+        self.broadcast(buffer(&reply));
     }
 }
 
@@ -471,6 +504,28 @@ impl Room {
         start.hit_server_ms = accepted;
         start.center = member.position;
         start.monster_id = PARRY_ACTION as u16 + 1;
+        start.yaw = yaw;
+        self.broadcast(buffer(&start));
+    }
+
+    /// v30 방패 내림(`C_Attack{TorSkill, charge = 14}`). 판정·잠김 없이 방 전체에 알린다(죽음·경직 중에도: 든 자세가 남지 않게)
+    pub(super) fn tor_guard_lower(&mut self, index: usize, yaw: f32, now_ms: u32) {
+        let (hero, player_id, position) = {
+            let member = &self.members[index];
+            (member.tor.hero, member.player_id, member.position)
+        };
+        if hero != HERO_GREATSWORD {
+            return;
+        }
+        let mut start = make::<SAttackStart>();
+        start.attack_id = self.next_attack_id;
+        self.next_attack_id = self.next_attack_id.wrapping_add(1);
+        start.attacker_id = player_id;
+        start.kind = AttackKind::TorSkill.raw();
+        start.start_server_ms = now_ms;
+        start.hit_server_ms = now_ms;
+        start.center = position;
+        start.monster_id = GUARD_LOWER_ACTION as u16 + 1;
         start.yaw = yaw;
         self.broadcast(buffer(&start));
     }

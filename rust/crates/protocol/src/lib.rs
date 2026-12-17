@@ -12,7 +12,7 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(not(target_endian = "little"))]
 compile_error!("프로토콜은 리틀 엔디언 전용이다.");
 
-pub const VERSION: u16 = 29;
+pub const VERSION: u16 = 30;
 /// v21 정령 구체·거미줄 속도(cm/s). C++ `kMonsterBoltSpeed`와 같다
 pub const MONSTER_BOLT_SPEED: f32 = 1100.0;
 pub const MAX_PACKET_SIZE: u16 = 4096;
@@ -111,6 +111,8 @@ wire_enum! {
         CRevive = 40,
         CMeditate = 41,
         SMeditate = 42,
+        CSetHero = 43,
+        SPlayerHero = 44,
     }
 }
 
@@ -957,6 +959,21 @@ packet! {
 }
 
 packet! {
+    /// v30: 영웅 바꾸기(0 대검, 1 활). 매치 시작 전(대기·카운트다운)에만 받는다
+    CSetHero [5] {
+        hero: u8,
+    }
+}
+
+packet! {
+    /// v30: 플레이어의 현재 영웅(방 전체). 거부했을 때도 본인에게 지금 영웅을 보낸다
+    SPlayerHero [9] {
+        player_id: u32,
+        hero: u8,
+    }
+}
+
+packet! {
     /// 특성 고르기(v13). 결과는 `SPlayerProgress`(reason Trait)
     CTraitSelect [5] {
         /// `TraitKind` 값
@@ -1183,7 +1200,7 @@ mod tests {
     #[test]
     fn unknown_enum_values_are_rejected() {
         assert_eq!(PacketId::from_raw(7), None);
-        assert_eq!(PacketId::from_raw(43), None);
+        assert_eq!(PacketId::from_raw(45), None);
         assert_eq!(DownedPhase::from_raw(3), None);
         assert_eq!(TraitKind::from_raw(3), None);
         assert_eq!(SkillCastResult::from_raw(7), None);

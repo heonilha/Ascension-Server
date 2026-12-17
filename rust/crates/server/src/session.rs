@@ -264,6 +264,10 @@ impl Session {
                 let Some(packet) = read_exact::<CMeditate>(bytes) else { return false };
                 self.to_room(RoomCommand::Meditate { player_id, packet }).await;
             }
+            PacketId::CSetHero => {
+                let Some(packet) = read_exact::<CSetHero>(bytes) else { return false };
+                self.to_room(RoomCommand::SetHero { player_id, packet }).await;
+            }
             PacketId::CSkillCast => {
                 let Some(packet) = read_exact::<CSkillCast>(bytes) else { return false };
                 self.to_room(RoomCommand::SkillCast { player_id, packet }).await;

@@ -213,17 +213,18 @@ fn spider_elite_webs_from_range() {
 }
 
 #[test]
-fn tor_ranged_camp_reacts_at_15m_keeps_10_to_16m_and_shoots_fast_bolts() {
+fn tor_ranged_camp_waits_until_hit_keeps_10_to_16m_and_shoots_fast_bolts() {
     use asc_game::field::CampSpot;
     let mut f = field();
     f.set_camps(&[CampSpot { x: 0.0, y: 0.0, radius: 100.0, kinds: vec![family::TOR_RANGED] }], 0);
     let id = f.monsters()[0].id;
     assert_eq!(f.monster(id).unwrap().max_hp, family::TOR_HP);
     let mut now = 0;
-    // 15m 밖: 그대로 있다
-    let far = run(&mut f, &mut now, 1000, &[player(2000.0, 0.0)]);
-    assert!(far.is_empty() && f.monster(id).unwrap().aggro.is_none(), "tor_ranged_ignores_far_players");
-    // 12m: 맞지 않아도 반응해 쏜다(예고 0.7초 + 초속 20m)
+    // 12.17: 가까이(5m) 와도 맞기 전에는 덤비지 않는다
+    let near = run(&mut f, &mut now, 1500, &[player(500.0, 0.0)]);
+    assert!(near.is_empty() && f.monster(id).unwrap().aggro.is_none(), "tor_ranged_waits_until_hit");
+    // 맞으면 쏜다(예고 0.7초 + 초속 20m)
+    f.damage(id, 1, 10.0, 0.0, 0.0, now, &mut MonsterEvents::default());
     let tells = run(&mut f, &mut now, 500, &[player(1200.0, 0.0)]);
     let bolt = tells.iter().find(|t| t.monster_id == id && !t.cancel).expect("tor_ranged_shoots_at_12m");
     match bolt.strike {
@@ -237,4 +238,58 @@ fn tor_ranged_camp_reacts_at_15m_keeps_10_to_16m_and_shoots_fast_bolts() {
     let x0 = f.monster(id).unwrap().x;
     run(&mut f, &mut now, 1000, &[player(x0 + 500.0, 0.0)]);
     assert!(f.monster(id).unwrap().x < x0 - 100.0, "tor_ranged_backs_off");
+}
+
+#[test]
+fn tor_melee_camp_waits_until_hit_then_swings_in_front() {
+    use asc_game::field::CampSpot;
+    let mut f = field();
+    f.set_camps(&[CampSpot { x: 0.0, y: 0.0, radius: 320.0, kinds: vec![family::TOR_MELEE, family::TOR_RANGED, family::TOR_MELEE] }], 0);
+    assert_eq!(f.monsters().len(), 3);
+    let melee: Vec<u16> = f.monsters().iter().filter(|m| m.kind == family::TOR_MELEE).map(|m| m.id).collect();
+    assert_eq!(melee.len(), 2);
+    assert_eq!(f.monster(melee[0]).unwrap().max_hp, family::TOR_MELEE_HP);
+    let mut now = 0;
+    // 캠프 한가운데 서 있어도 맞기 전에는 가만히 있다
+    let quiet = run(&mut f, &mut now, 2000, &[player(0.0, 0.0)]);
+    assert!(quiet.is_empty() && f.monsters().iter().all(|m| m.aggro.is_none()), "tor_camp_waits_until_hit");
+    // 하나를 치면 캠프 전체가 쫓고, 근접 졸개는 0.6초 예고 뒤 앞을 벤다
+    f.damage(melee[0], 1, 10.0, 0.0, 0.0, now, &mut MonsterEvents::default());
+    assert!(f.monsters().iter().all(|m| m.aggro == Some(1)), "tor_camp_chases_together");
+    let tells = run(&mut f, &mut now, 3000, &[player(0.0, 0.0)]);
+    let swing = tells.iter().find(|t| melee.contains(&t.monster_id) && !t.cancel).expect("tor_melee_swings");
+    assert_eq!(swing.hit_ms - swing.start_ms, 600);
+    match swing.strike {
+        Strike::Arc { damage, range, .. } => assert!(damage == family::TOR_MELEE_DAMAGE && range == 300.0),
+        other => panic!("arc expected: {other:?}"),
+    }
+}
+
+#[test]
+fn tor_elite_waits_until_hit_then_smashes_and_stays_exposed() {
+    use asc_game::field::CampSpot;
+    let mut f = field();
+    f.set_camps(&[CampSpot { x: 0.0, y: 0.0, radius: 400.0, kinds: vec![family::TOR_ELITE] }], 0);
+    let id = f.monsters()[0].id;
+    assert_eq!(f.monster(id).unwrap().max_hp, family::TOR_ELITE_HP);
+    let mut now = 0;
+    let quiet = run(&mut f, &mut now, 2000, &[player(300.0, 0.0)]);
+    assert!(quiet.is_empty() && f.monster(id).unwrap().aggro.is_none(), "tor_elite_waits_until_hit");
+    f.damage(id, 1, 10.0, 0.0, 0.0, now, &mut MonsterEvents::default());
+    // 6m: 대상 쪽 최대 3.2m 앞에 1.3초 바닥 원
+    let tells = run(&mut f, &mut now, 1500, &[player(600.0, 0.0)]);
+    let smash = tells.iter().find(|t| t.monster_id == id && !t.cancel).expect("tor_elite_smashes");
+    assert_eq!(smash.hit_ms - smash.start_ms, family::TOR_SMASH_TELL_MS);
+    match smash.strike {
+        Strike::Slam { x, radius, damage, .. } => {
+            let mx = f.monster(id).unwrap().x;
+            assert!(x - mx <= family::TOR_SMASH_REACH + 1.0 && radius == family::TOR_SMASH_RADIUS && damage == family::TOR_SMASH_DAMAGE)
+        }
+        other => panic!("slam expected: {other:?}"),
+    }
+    // 찍은 뒤 박힌 동안 더 아프게 맞는다
+    run(&mut f, &mut now, 100, &[player(600.0, 0.0)]);
+    let hp = f.monster(id).unwrap().hp;
+    f.damage(id, 1, 100.0, 0.0, 0.0, now, &mut MonsterEvents::default());
+    assert_eq!(hp - f.monster(id).unwrap().hp, 100.0 * family::EXPOSED_SCALE, "tor_elite_exposed_after_smash");
 }

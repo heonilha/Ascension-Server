@@ -5,7 +5,9 @@
 #   .\Scripts\RunTorArena.ps1 -Map none          # no server terrain (clients must then use RunOnline.ps1 -Map none)
 # Terrain: data/ToR_ForestHill_Play.txt, exported from the client repo (tools/ExportCollision.ps1 -ServerRepo <this repo>).
 # The client must load the same file (RunOnline.ps1 -Map, default) or prediction jumps near walls.
-# Monsters: ranged minions only (--tor-ranged, 4 camps 22 m from the center between the team starts; -Ranged 0 = none).
+# Monsters: ToR minion camps (--tor-ranged N camps, each 2 melee + 1 ranged; 4 per ring at 22 m, 32 m, ... between the team starts;
+#   they only fight after being hit; -Ranged 0 = none). 12.17 default 8 camps = 24 minions.
+# Boss: -Boss N (--tor-boss, the demo elite: punches + 1.3 s ground-circle smash; 40 m out at 135 deg). Default 1.
 # Deaths respawn at the team's start position (--respawn-at-base 1).
 # Zone (circle) radii at round 1-4 start. 12.16: same as the client's solo round (52m start, 13m) so the server zone is the one storm players see: 52m -> 30m -> 13m -> 5m -> 0.
 # Players push each other apart (--player-collision 1); dodging passes through.
@@ -18,7 +20,8 @@ param(
     [double]$TimeScale = 1.0,
     [string]$Map = 'data/ToR_ForestHill_Play.txt',
     [string]$ZoneRadii = '5200,3000,1300,500',
-    [int]$Ranged = 4,
+    [int]$Ranged = 8,
+    [int]$Boss = 1,
     # Start level on the ToR curve (design 5-4, max 18). 11 = current demo (all skills open); 1 = as designed.
     [int]$StartLevel = 11,
     # XP multiplier (tests: 4 = one ranged minion takes level 11 to 12)
@@ -36,7 +39,7 @@ if (-not (Test-Path $exe)) { throw "Server not built: $exe" }
 $inv = [Globalization.CultureInfo]::InvariantCulture
 if ($Map -ne 'none' -and -not (Test-Path (Join-Path $root $Map)) -and -not (Test-Path $Map)) { throw "Collision file not found: $Map (export it from the client repo or use -Map none)" }
 $serverArgs = @('--port', $Port, '--map', $Map, '--match-monsters', 0, '--practice-monsters', 0,
-    '--match-start-teams', $StartTeams, '--match-base-radius', $BaseRadius, '--respawn-at-base', 1, '--tor-skills', 1, '--player-collision', 1, '--zone-radii', $ZoneRadii, '--tor-ranged', $Ranged, '--start-level', $StartLevel, '--match-xp-scale', $XpScale.ToString($inv),
+    '--match-start-teams', $StartTeams, '--match-base-radius', $BaseRadius, '--respawn-at-base', 1, '--tor-skills', 1, '--player-collision', 1, '--zone-radii', $ZoneRadii, '--tor-ranged', $Ranged, '--tor-boss', $Boss, '--start-level', $StartLevel, '--match-xp-scale', $XpScale.ToString($inv),
     '--match-time-scale', $TimeScale.ToString($inv))
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Push-Location $root

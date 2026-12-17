@@ -65,6 +65,7 @@ fn run() -> ExitCode {
         tor_skills: false,
         player_collision: false,
         tor_ranged: 0,
+        tor_boss: 0,
     };
     let mut time_scale = 1.0f32;
     let mut zone_radii: Option<[f32; 4]> = None;
@@ -107,6 +108,7 @@ fn run() -> ExitCode {
             "--player-collision" => options.player_collision = value.parse::<i32>().unwrap_or(0) != 0,
             "--tor-skills" => options.tor_skills = value.parse::<i32>().unwrap_or(0) != 0,
             "--tor-ranged" => options.tor_ranged = value.parse().unwrap_or(0),
+            "--tor-boss" => options.tor_boss = value.parse().unwrap_or(0),
             "--map" => map_path = (value != "none").then(|| PathBuf::from(value)),
             "--max-sessions" => limits.max_sessions = value.parse().unwrap_or(limits.max_sessions),
             "--max-sessions-per-ip" => limits.max_sessions_per_ip = value.parse().unwrap_or(limits.max_sessions_per_ip),
@@ -138,7 +140,10 @@ fn run() -> ExitCode {
         if options.match_monsters { "켬" } else { "끔" }
     );
     if options.tor_ranged > 0 {
-        log!("ToR 원거리 졸개 캠프 {}개", options.tor_ranged);
+        log!("ToR 졸개 캠프 {}개", options.tor_ranged);
+    }
+    if options.tor_boss > 0 {
+        log!("ToR 보스 {}마리", options.tor_boss);
     }
 
     match &map_path {

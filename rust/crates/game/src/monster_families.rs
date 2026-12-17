@@ -24,33 +24,46 @@ pub mod family {
     pub const SPIDER_ELITE: u8 = 11;
     /// ToR(Tower of Rivals) 원거리 졸개(원고 9-2 원거리형, `--tor-ranged`). 정령처럼 거리를 두고 쏘지만 ToR 데모 수치를 쓴다
     pub const TOR_RANGED: u8 = 12;
+    /// ToR 근접 졸개(원고 9-2 근접형, ToR_Mood TorMonster.cpp 무리 졸개): 다가와 치켜들고 0.6초 뒤 앞을 벤다
+    pub const TOR_MELEE: u8 = 13;
+    /// ToR 보스(데모 '폐허의 정예', TorMonster.cpp 정예): 주먹 + 1.3초 바닥 원 예고 내려찍기, 찍은 뒤 1.5초 빈틈(+50%)
+    pub const TOR_ELITE: u8 = 14;
 
     pub fn is_family(kind: u8) -> bool {
-        (BEAST..=SPIDER_ELITE).contains(&kind) || kind == TOR_RANGED
+        (BEAST..=SPIDER_ELITE).contains(&kind) || is_tor(kind)
+    }
+    /// ToR 졸개(맞기 전에는 덤비지 않는다, 끌리는 거리는 ToR 값)
+    pub fn is_tor(kind: u8) -> bool {
+        kind == TOR_RANGED || kind == TOR_MELEE || kind == TOR_ELITE
     }
     /// 정예(망령 지휘관 2 포함)
     pub fn is_elite(kind: u8) -> bool {
-        matches!(kind, 2 | ALPHA | GOLEM_ELITE | SPIRIT_ELITE | SPIDER_ELITE)
+        matches!(kind, 2 | ALPHA | GOLEM_ELITE | SPIRIT_ELITE | SPIDER_ELITE | TOR_ELITE)
     }
     pub fn index(kind: u8) -> usize {
         if kind == TOR_RANGED {
             8
+        } else if kind == TOR_MELEE {
+            9
+        } else if kind == TOR_ELITE {
+            10
         } else {
             (kind - BEAST) as usize
         }
     }
 
-    pub const MAX_HP: [f32; 9] = [45.0, 170.0, 220.0, 520.0, 60.0, 180.0, 70.0, 200.0, TOR_HP];
+    pub const MAX_HP: [f32; 11] = [45.0, 170.0, 220.0, 520.0, 60.0, 180.0, 70.0, 200.0, TOR_HP, TOR_MELEE_HP, TOR_ELITE_HP];
     /// 추적 속도(cm/s). 플레이어 기본 이동은 약 400
-    pub const SPEED: [f32; 9] = [330.0, 300.0, 150.0, 140.0, 190.0, 200.0, 230.0, 230.0, TOR_SPEED];
+    pub const SPEED: [f32; 11] = [330.0, 300.0, 150.0, 140.0, 190.0, 200.0, 230.0, 230.0, TOR_SPEED, TOR_MELEE_SPEED, TOR_ELITE_SPEED];
 
-    // 부채꼴 근접(물기·내려치기). 0은 쓰지 않음
-    pub const MELEE_TRIGGER: [f32; 9] = [140.0, 165.0, 200.0, 0.0, 0.0, 0.0, 140.0, 140.0, 0.0];
-    pub const MELEE_RANGE: [f32; 9] = [150.0, 185.0, 230.0, 0.0, 0.0, 0.0, 150.0, 150.0, 0.0];
-    pub const MELEE_HALF_ANGLE: [f32; 9] = [50.0, 55.0, 70.0, 0.0, 0.0, 0.0, 50.0, 50.0, 0.0];
-    pub const MELEE_DAMAGE: [f32; 9] = [6.0, 14.0, 20.0, 0.0, 0.0, 0.0, 8.0, 11.0, 0.0];
-    pub const MELEE_TELL_MS: [u32; 9] = [380, 520, 950, 0, 0, 0, 450, 450, 0];
-    pub const MELEE_RECOVER_MS: [u32; 9] = [450, 800, 1300, 0, 0, 0, 600, 600, 0];
+    // 부채꼴 근접(물기·내려치기). 0은 쓰지 않음. 마지막 = ToR 근접 졸개(데모: 사거리 1.9m, 치켜들고 0.6초, 간격 2초)
+    // 그 다음 = ToR 보스 주먹(데모: 사거리 3m, 예고 약 0.7초, 간격 2.9초)
+    pub const MELEE_TRIGGER: [f32; 11] = [140.0, 165.0, 200.0, 0.0, 0.0, 0.0, 140.0, 140.0, 0.0, 260.0, 340.0];
+    pub const MELEE_RANGE: [f32; 11] = [150.0, 185.0, 230.0, 0.0, 0.0, 0.0, 150.0, 150.0, 0.0, 300.0, 400.0];
+    pub const MELEE_HALF_ANGLE: [f32; 11] = [50.0, 55.0, 70.0, 0.0, 0.0, 0.0, 50.0, 50.0, 0.0, 75.0, 70.0];
+    pub const MELEE_DAMAGE: [f32; 11] = [6.0, 14.0, 20.0, 0.0, 0.0, 0.0, 8.0, 11.0, 0.0, TOR_MELEE_DAMAGE, TOR_ELITE_PUNCH];
+    pub const MELEE_TELL_MS: [u32; 11] = [380, 520, 950, 0, 0, 0, 450, 450, 0, 600, 700];
+    pub const MELEE_RECOVER_MS: [u32; 11] = [450, 800, 1300, 0, 0, 0, 600, 600, 0, 1400, 2200];
 
     // 야수 우두머리 포효
     pub const HOWL_TRIGGER: f32 = 900.0;
@@ -131,10 +144,27 @@ pub mod family {
     pub const TOR_BOLT_DAMAGE: f32 = 100.0;
     /// 공격 간격 2초(원고 9-3)
     pub const TOR_COOLDOWN_MS: u32 = 2000;
-    /// 15m 안에 보이는 플레이어가 들어오면 반응한다(원고 9-2). 캠프 중심에서 25m 넘게 끌리면 돌아간다
-    pub const TOR_REACT: f32 = 1500.0;
+    /// 캠프 중심에서 25m 넘게 끌리면 돌아간다. 12.17: 맞기 전에는 덤비지 않는다(반응 거리 없음, 클라이언트 혼자 판과 같게)
     pub const TOR_LEASH: f32 = 2500.0;
     pub const TOR_LOSE_DISTANCE: f32 = 2300.0;
+
+    // ToR 근접 졸개(원고 9-3 비율: 원거리형 = 근접형의 체력 2/3·공격력 3/4 → 근접형은 원거리 졸개 420·100의 1.5배·4/3배)
+    pub const TOR_MELEE_HP: f32 = 630.0;
+    pub const TOR_MELEE_SPEED: f32 = 420.0;
+    pub const TOR_MELEE_DAMAGE: f32 = 130.0;
+
+    // ToR 보스(데모 정예 체력 1500·주먹 70·내려찍기 147을 졸개와 같이 1.4배, 여럿이 잡으니 체력은 2배 더)
+    pub const TOR_ELITE_HP: f32 = 4200.0;
+    pub const TOR_ELITE_SPEED: f32 = 380.0;
+    pub const TOR_ELITE_PUNCH: f32 = 100.0;
+    /// 내려찍기: 6.5m 안이면 대상 쪽(최대 3.2m 앞)에 반경 3m 원을 1.3초 예고하고 찍는다. 8초마다. 찍은 뒤 1.5초 박혀 +50% 피해
+    pub const TOR_SMASH_TRIGGER: f32 = 650.0;
+    pub const TOR_SMASH_REACH: f32 = 320.0;
+    pub const TOR_SMASH_RADIUS: f32 = 300.0;
+    pub const TOR_SMASH_TELL_MS: u32 = 1300;
+    pub const TOR_SMASH_DAMAGE: f32 = 205.0;
+    pub const TOR_SMASH_COOLDOWN_MS: u32 = 8000;
+    pub const TOR_SMASH_EXPOSED_MS: u32 = 1500;
 }
 use family::*;
 
@@ -287,6 +317,14 @@ fn decide(terrain: Terrain, m: &mut Monster, target: &MonsterPlayer, dist: f32, 
                 walk(terrain, m, to_x, to_y, speed(m), dt);
             }
         }
+        TOR_ELITE if dist < TOR_SMASH_TRIGGER && sight && reached(now_ms, m.skill_ready_ms) => {
+            m.skill_ready_ms = now_ms.wrapping_add(TOR_SMASH_COOLDOWN_MS);
+            // 대상 쪽으로 최대 3.2m 앞을 찍는다(데모 정예와 같게, 구르기 3.5m로 원 밖에 나갈 수 있다)
+            let reach = dist.min(TOR_SMASH_REACH) / dist.max(1.0);
+            let (x, y) = (m.x + to_x * reach, m.y + to_y * reach);
+            let strike = Strike::Slam { x, y, radius: TOR_SMASH_RADIUS, damage: TOR_SMASH_DAMAGE };
+            tell(m, x, y, now_ms, TOR_SMASH_TELL_MS, now_ms.wrapping_add(TOR_SMASH_TELL_MS), strike, events);
+        }
         TOR_RANGED => {
             if dist <= TOR_SIGHT && sight && reached(now_ms, m.skill2_ready_ms) {
                 m.skill2_ready_ms = now_ms.wrapping_add(TOR_COOLDOWN_MS);
@@ -336,8 +374,9 @@ fn finish(m: &mut Monster, now_ms: u32) -> Option<Howl> {
             (MELEE_RECOVER_MS[i] as f32 * scale) as u32
         }
         Strike::Slam { .. } => {
-            m.exposed_until_ms = end.wrapping_add(EXPOSED_MS);
-            EXPOSED_MS
+            let exposed = if m.kind == TOR_ELITE { TOR_SMASH_EXPOSED_MS } else { EXPOSED_MS };
+            m.exposed_until_ms = end.wrapping_add(exposed);
+            exposed
         }
         Strike::Bolt { .. } => BOLT_RECOVER_MS,
         Strike::Pool { .. } => POOL_RECOVER_MS,

@@ -149,6 +149,8 @@ pub struct RoomOptions {
     /// ToR 원거리 졸개 캠프 수(`--tor-ranged N`, room/tor.rs `tor_camps`). 0이면 ToR 매치에 몬스터가 없다.
     /// `match_monsters`가 꺼져 있어도 이 캠프만 둔다(맵 캠프·증원은 쓰지 않는다)
     pub tor_ranged: u8,
+    /// ToR 보스 캠프 수(`--tor-boss N`, room/tor.rs `boss_camps`). 졸개 캠프와 함께 둔다
+    pub tor_boss: u8,
 }
 
 pub enum RoomCommand {
@@ -210,6 +212,11 @@ pub enum RoomCommand {
     Meditate {
         player_id: u32,
         packet: CMeditate,
+    },
+    /// v30 영웅 바꾸기(매치 시작 전)
+    SetHero {
+        player_id: u32,
+        packet: CSetHero,
     },
     /// 시험용: 방 태스크를 패닉시킨다(패닉한 방의 정리를 시험한다)
     #[cfg(test)]
@@ -647,7 +654,7 @@ impl Room {
     async fn run(mut self, mut commands: mpsc::Receiver<RoomCommand>) {
         let now_ms = server_time_ms();
         self.next_slam_ms = now_ms.wrapping_add(self.options.practice_slam_interval_ms);
-        let tor_ranged = self.mode == RoomMode::Match && self.options.tor_ranged > 0;
+        let tor_ranged = self.mode == RoomMode::Match && (self.options.tor_ranged > 0 || self.options.tor_boss > 0);
         let monsters = match self.mode {
             RoomMode::Practice => self.options.practice_monsters,
             RoomMode::Match => self.options.match_monsters || tor_ranged,
@@ -657,7 +664,7 @@ impl Room {
             if tor_ranged {
                 // ToR 대전장: 맵 캠프 대신 원거리 졸개 캠프만
                 field.set_spawning(false);
-                field.set_camps(&tor::tor_camps(self.options.tor_ranged), now_ms);
+                field.set_camps(&tor::tor_camps(self.options.tor_ranged, self.options.tor_boss), now_ms);
             } else if self.mode == RoomMode::Match {
                 // 매치 필드: 증원 대신 캠프. 캠프 몬스터는 공격받기 전에는 쫓지 않는다
                 field.set_spawning(false);
@@ -725,6 +732,7 @@ impl Room {
             RoomCommand::Trait { player_id, packet } => self.trait_select(player_id, &packet),
             RoomCommand::Revive { player_id, packet } => self.revive_command(player_id, &packet, server_time_ms()),
             RoomCommand::Meditate { player_id, packet } => self.meditate_command(player_id, &packet, server_time_ms()),
+            RoomCommand::SetHero { player_id, packet } => self.set_hero_command(player_id, &packet),
             #[cfg(test)]
             RoomCommand::Panic => panic!("시험용 패닉"),
         }
@@ -1079,6 +1087,15 @@ impl Room {
             return;
         }
         let Some(index) = self.find(player_id) else { return };
+        if AttackKind::from_raw(packet.kind) == Some(AttackKind::TorSkill)
+            && self.options.tor_skills
+            && self.mode == RoomMode::Match
+            && packet.charge.is_finite()
+            && (packet.charge + 1e-4).floor() == tor::GUARD_LOWER_ACTION as f32
+        {
+            self.tor_guard_lower(index, yaw, server_time_ms()); // v30 방패 내림: 알림뿐이라 기절·경직 중에도 보낸다
+            return;
+        }
         if self.members[index].dead || self.is_downed(index) {
             return; // 기절 중에는 공격하지 못한다
         }
@@ -1443,8 +1460,8 @@ impl Room {
         self.reset_progress(); // 시작 전에 모은 경험치는 이어지지 않는다
         if let Some(monsters) = &mut self.monsters {
             // 새 판: 캠프를 모두 새로 채운다
-            if self.options.tor_ranged > 0 {
-                monsters.set_camps(&tor::tor_camps(self.options.tor_ranged), now_ms);
+            if self.options.tor_ranged > 0 || self.options.tor_boss > 0 {
+                monsters.set_camps(&tor::tor_camps(self.options.tor_ranged, self.options.tor_boss), now_ms);
             } else {
                 monsters.set_camps(&self.layout.camps, now_ms);
             }
@@ -2766,6 +2783,21 @@ mod tests {
     }
 
     #[test]
+    fn tor_guard_lower_is_only_a_notice() {
+        // v30 방패 내림: 막는 창·공격 목록을 바꾸지 않는다(든 자세를 푸는 알림뿐)
+        let (mut room, t) = tor_room();
+        place(&mut room, 2, 150.0, 0.0);
+        tor(&mut room, 1, 0.0, 10, t); // 명중 t + 350
+        parry(&mut room, 2, 180.0, t + 200);
+        let index = room.find(2).unwrap();
+        let attacks = room.attacks.len();
+        room.tor_guard_lower(index, 180.0, t + 250);
+        assert_eq!(room.attacks.len(), attacks, "판정 없음");
+        room.update_combat(t + 1_000);
+        assert_eq!(member(&room, 2).hp, 2100.0, "놓아도 드는 순간의 창으로 막는다");
+    }
+
+    #[test]
     fn tor_parry_fails_from_behind_late_or_against_arrows() {
         // 뒤를 보고 막으면 맞는다
         let (mut room, t) = tor_room();
@@ -2797,6 +2829,33 @@ mod tests {
     }
 
     #[test]
+    fn tor_hero_changes_only_before_the_match_starts() {
+        let options = RoomOptions { match_monsters: false, schedule: short_schedule(), tor_skills: true, ..RoomOptions::default() };
+        let mut room = Room::new(RoomMode::Match, 1, options);
+        let mut first = join(&mut room, 1, 1);
+        let mut second = join(&mut room, 2, 2);
+        received_ids(&mut first);
+        received_ids(&mut second);
+        let mut packet = make::<CSetHero>();
+        packet.hero = HERO_BOW;
+        room.set_hero_command(1, &packet);
+        assert_eq!(member(&room, 1).tor.hero, HERO_BOW, "대기 중에는 바뀐다");
+        let seen: Vec<(u32, u8)> = received::<SPlayerHero>(&mut second).iter().map(|(p, _)| (p.player_id, p.hero)).collect();
+        assert_eq!(seen, vec![(1, HERO_BOW)], "상대에게도 알린다");
+        // 이상한 값은 대검으로
+        packet.hero = 9;
+        room.set_hero_command(1, &packet);
+        assert_eq!(member(&room, 1).tor.hero, HERO_GREATSWORD);
+        start(&mut room, 0);
+        received_ids(&mut first);
+        packet.hero = HERO_BOW;
+        room.set_hero_command(1, &packet);
+        assert_eq!(member(&room, 1).tor.hero, HERO_GREATSWORD, "판이 시작되면 잠긴다");
+        let back: Vec<(u32, u8)> = received::<SPlayerHero>(&mut first).iter().map(|(p, _)| (p.player_id, p.hero)).collect();
+        assert_eq!(back, vec![(1, HERO_GREATSWORD)], "거부하면 본인에게 지금 영웅을 돌려준다");
+    }
+
+    #[test]
     fn tor_parry_is_greatsword_only() {
         let (mut room, t) = tor_room();
         let index = room.find(2).unwrap();
@@ -2815,6 +2874,8 @@ mod tests {
         field.set_spawning(false);
         field.set_camps(&[asc_game::field::CampSpot { x, y, radius: 1.0, kinds: vec![family::TOR_RANGED] }], t);
         let id = field.monsters()[0].id;
+        // 12.17: ToR 졸개는 맞기 전에는 덤비지 않는다. 플레이어 1이 먼저 건드린 상태로 시작한다
+        field.monster_mut(id).unwrap().aggro = Some(1);
         room.monsters = Some(field);
         (room, t, id)
     }

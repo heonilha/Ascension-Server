@@ -63,7 +63,8 @@ impl Curve {
 /// ToR 몬스터 처치 경험치(원고 8-2 u 단위 × TOR_U). 원거리 졸개 5u = 데모 1인 라운드와 같은 값(4마리 = Lv11→12)
 pub fn tor_monster_xp(kind: u8) -> u32 {
     match kind {
-        crate::monsters::family::TOR_RANGED => 5 * TOR_U,
+        crate::monsters::family::TOR_RANGED | crate::monsters::family::TOR_MELEE => 5 * TOR_U,
+        crate::monsters::family::TOR_ELITE => 10 * TOR_U, // 데모 정예와 같게 10u
         _ => TOR_U,
     }
 }
