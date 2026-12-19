@@ -2022,7 +2022,7 @@ impl Room {
                 member.hp = (member.hp - damage).max(0.0); // 기절 중이면 확인 사살 피해로 센다(아래 hit_downed)
             }
             member.last_combat_ms = Some(attack.hit_ms);
-            log!("방 {} 판정: 공격 {} → {} 피격 {:.0} (HP {:.0})", team_code, attack.attack_id, member.name, attack.damage, member.hp);
+            log!("방 {} 판정: 공격 {} → {} 피격 {:.0}{} (HP {:.0})", team_code, attack.attack_id, member.name, { result.damage }, if guard < 1.0 { " 방패" } else { "" }, member.hp);
         }
         result.hp_after = member.hp;
         result.max_hp_after = max_hp;
@@ -2816,6 +2816,51 @@ mod tests {
         tor(&mut room, 1, 0.0, 11, t + 2_200);
         room.update_combat(t + 3_500);
         assert_eq!(member(&room, 2).hp, 2100.0 - 35.0 - 70.0, "내리면 감소 없음");
+    }
+
+    #[test]
+    fn tor_guard_counts_at_the_hit_moment_not_when_judged() {
+        // 판정은 지연 보정만큼 늦다: 맞은 뒤에 들면 감소 없음, 맞은 뒤에 놓으면 감소 유지
+        let (mut room, t) = tor_room();
+        place(&mut room, 2, 150.0, 0.0);
+        tor(&mut room, 1, 0.0, 10, t); // 명중 t + 350
+        parry(&mut room, 2, 180.0, t + 360);
+        room.update_combat(t + 1_000);
+        assert_eq!(member(&room, 2).hp, 2100.0 - 70.0, "맞은 뒤에 듦");
+        let (mut room, t) = tor_room();
+        place(&mut room, 2, 150.0, 0.0);
+        parry(&mut room, 2, 180.0, t);
+        tor(&mut room, 1, 0.0, 10, t + 1_000); // 명중 t + 1350
+        let index = room.find(2).unwrap();
+        room.tor_guard_lower(index, 180.0, t + 1_360);
+        room.update_combat(t + 2_000);
+        assert_eq!(member(&room, 2).hp, 2100.0 - 35.0, "맞은 뒤에 놓음");
+    }
+
+    #[test]
+    fn tor_attacking_drops_the_guard() {
+        let (mut room, t) = tor_room();
+        place(&mut room, 2, 150.0, 0.0);
+        parry(&mut room, 2, 180.0, t);
+        tor(&mut room, 2, 180.0, 10, t + 900); // 든 채로 공격: 들기가 풀린다
+        tor(&mut room, 1, 0.0, 10, t + 1_000);
+        room.update_combat(t + 2_000);
+        assert_eq!(member(&room, 2).hp, 2100.0 - 70.0);
+    }
+
+    #[test]
+    fn tor_parry_faces_the_monster_not_the_slam_circle() {
+        // 보스 내려찍기: 원 중심이 등 뒤여도 몬스터 쪽을 보면 막는다
+        let (mut room, t, id) = tor_room_with_ranged(300.0, 0.0);
+        place(&mut room, 2, 150.0, 0.0);
+        let center = Vec3 { x: 50.0, y: 0.0, z: member(&room, 2).position.z };
+        let mut attack = ActiveAttack::new(AttackKind::MonsterSlam, t + 350, center, center, 180.0, 100.0);
+        attack.monster_id = id;
+        attack.only_target_id = 2;
+        room.start_attack(attack, t, true);
+        parry(&mut room, 2, 0.0, t + 200);
+        room.update_combat(t + 1_000);
+        assert_eq!(member(&room, 2).hp, 2100.0);
     }
 
     #[test]

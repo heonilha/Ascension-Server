@@ -200,8 +200,8 @@ pub(super) struct TorState {
     vulnerable_until_ms: u32,
     /// v29 패링: 인정한 누른 시각과 그때 바라본 방향(없으면 None)
     parry: Option<(u32, f32)>,
-    /// v30 방패를 들고 있다(패링을 받아들인 때부터 내림 행동 14까지)
-    guard_up: bool,
+    /// v30 방패를 내린 시각(None = 아직 들고 있다). 든 시각은 `parry`. 판정은 지연만큼 늦게 하므로 맞은 순간과 비교한다
+    guard_end_ms: Option<u32>,
 }
 
 /// `from`이 `position`에서 `yaw` 쪽 ±PARRY_HALF_ANGLE 안인가(겹쳐 서 있으면 앞으로 본다)
@@ -234,7 +234,7 @@ impl TorState {
         self.vulnerable_until_ms = 0;
         self.has_combo = false;
         self.parry = None;
-        self.guard_up = false;
+        self.guard_end_ms = None;
     }
 }
 
@@ -331,6 +331,7 @@ impl Room {
         }
         let speed = if raging { RAGE_SPEED } else { 1.0 };
         member.tor.busy_until_ms = now_ms + (d.busy_ms as f32 / speed) as u32;
+        member.tor.guard_end_ms.get_or_insert(now_ms); // v30 공격·기술을 쓰면 든 방패가 풀린다
         member.revealed_until_ms = now_ms + super::visibility::ATTACK_REVEAL_MS;
         let origin = member.position;
         let team = member.team;
@@ -510,7 +511,7 @@ impl Room {
         }
         let accepted = asc_game::combat_rules::clamp_press_time(press_ms, now_ms, asc_game::combat_rules::allowed_rewind_ms(&rules, member.rtt_ms));
         member.tor.parry = Some((accepted, yaw));
-        member.tor.guard_up = true;
+        member.tor.guard_end_ms = None;
         member.tor.busy_until_ms = accepted + PARRY_RECOVERY_MS;
         member.tor.has_combo = false;
         log!("방 {} ToR 패링: {} (되감기 {}ms)", self.team_code, member.name, now_ms - accepted);
@@ -537,7 +538,7 @@ impl Room {
         if hero != HERO_GREATSWORD {
             return;
         }
-        self.members[index].tor.guard_up = false;
+        self.members[index].tor.guard_end_ms.get_or_insert(now_ms); // 이미 내렸으면(공격으로 풀림) 먼저 시각을 둔다
         let mut start = make::<SAttackStart>();
         start.attack_id = self.next_attack_id;
         self.next_attack_id = self.next_attack_id.wrapping_add(1);
@@ -561,14 +562,26 @@ impl Room {
             return false;
         }
         // 공격이 온 쪽(근접은 공격자 자리, 도약은 착지 중심)이 바라본 방향 앞쪽이어야 한다
-        in_front(yaw, attack.origin, position)
+        in_front(yaw, self.tor_attack_source(attack), position)
+    }
+
+    /// 공격이 온 자리. 몬스터 공격은 몬스터가 선 곳(보스 내려찍기는 origin이 바닥 원 중심이라 내 뒤일 수 있다)
+    fn tor_attack_source(&self, attack: &ActiveAttack) -> Vec3 {
+        let monster = if attack.monster_id == 0 { None } else { self.monsters.as_ref().and_then(|m| m.monster(attack.monster_id)) };
+        monster.map_or(attack.origin, |m| Vec3 { x: m.x, y: m.y, z: attack.origin.z })
     }
 
     /// v30 방패를 든 동안 앞쪽에서 온 공격은 피해 `GUARD_TAKEN`배(투사체 포함, 바라보는 방향 = 든 순간 방향)
     pub(super) fn tor_guard_scale(&self, index: usize, attack: &ActiveAttack, position: Vec3) -> f32 {
         let tor = &self.members[index].tor;
         match tor.parry {
-            Some((_, yaw)) if tor.guard_up && in_front(yaw, attack.origin, position) => GUARD_TAKEN,
+            Some((from_ms, yaw))
+                if from_ms <= attack.hit_ms
+                    && tor.guard_end_ms.is_none_or(|end| attack.hit_ms < end)
+                    && in_front(yaw, self.tor_attack_source(attack), position) =>
+            {
+                GUARD_TAKEN
+            }
             _ => 1.0,
         }
     }
